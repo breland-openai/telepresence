@@ -40,9 +40,6 @@ const (
 	// after its last successful review.
 	knownTokenTTL      = 5 * successCacheTTL
 	knownTokenCapacity = 4096
-
-	// Bound the backlog before an internal credential check starts.
-	internalReviewMaxWait = time.Second
 )
 
 // Authenticator validates bearer tokens using cached Kubernetes TokenReviews, or,
@@ -76,39 +73,46 @@ func WithMetrics(m *Metrics) Option {
 	}
 }
 
-// WithReviewAdmission bounds the rate and concurrency of TokenReviews -- the
-// expensive, API-server-bound step -- with the external admission constants.
-// Cached tokens never enter admission; only a review pays it. Each
-// Authenticator gets its own limiters, so the internal and external listeners
-// cannot exhaust each other's budget. A token this Authenticator has accepted
-// before is re-reviewed under a separate budget, so a flood of unknown tokens
-// cannot lock out callers that were already admitted.
+// InternalReviewLimits bounds TokenReviews from uncached internal credentials.
+type InternalReviewLimits struct {
+	QPS           float32       `env:"QPS"`
+	Burst         int           `env:"BURST"`
+	MaxConcurrent int           `env:"MAX_CONCURRENT"`
+	MaxWaiting    int           `env:"MAX_WAITING"`
+	MaxWait       time.Duration `env:"MAX_WAIT"`
+}
+
+// DefaultInternalReviewLimits returns the Traffic Manager startup defaults.
+func DefaultInternalReviewLimits() InternalReviewLimits {
+	return InternalReviewLimits{
+		QPS: 100, Burst: 200, MaxConcurrent: 128, MaxWaiting: 200, MaxWait: time.Second,
+	}
+}
+
+// WithReviewAdmission bounds TokenReviews from the external listener.
 func WithReviewAdmission() Option {
-	return withReviewAdmission(0)
-}
-
-// WithInternalReviewAdmission bounds the queue of uncached internal
-// credentials. Each admitted credential holds a concurrency slot through
-// its audience checks. Each TokenReview consumes a rate token.
-func WithInternalReviewAdmission() Option {
-	return withReviewAdmission(externalAuthBurst)
-}
-
-func withReviewAdmission(maxWaiting int) Option {
 	return func(a *Authenticator) {
 		t := a.reviewer
 		t.limiter = rate.NewLimiter(rate.Limit(externalAuthQPS), externalAuthBurst)
 		t.sem = make(chan struct{}, externalMaxConcurrentAuth)
-		t.waiters = nil
-		if maxWaiting > 0 {
-			t.waiters = make(chan struct{}, maxWaiting)
-		}
 		t.knownLimiter = rate.NewLimiter(rate.Limit(externalAuthQPS), externalAuthBurst)
 		t.knownSem = make(chan struct{}, externalMaxConcurrentAuth)
 		t.known = &knownTokens{}
-		if maxWaiting > 0 {
-			t.knownWaiters = make(chan struct{}, maxWaiting)
-		}
+	}
+}
+
+// WithInternalReviewAdmission holds a slot through a credential's audience checks.
+func WithInternalReviewAdmission(limits InternalReviewLimits) Option {
+	return func(a *Authenticator) {
+		t := a.reviewer
+		t.limiter = rate.NewLimiter(rate.Limit(limits.QPS), limits.Burst)
+		t.sem = make(chan struct{}, limits.MaxConcurrent)
+		t.waiters = make(chan struct{}, limits.MaxWaiting)
+		t.maxWait = limits.MaxWait
+		t.knownLimiter = rate.NewLimiter(rate.Limit(limits.QPS), limits.Burst)
+		t.knownSem = make(chan struct{}, limits.MaxConcurrent)
+		t.knownWaiters = make(chan struct{}, limits.MaxWaiting)
+		t.known = &knownTokens{}
 	}
 }
 
@@ -261,6 +265,7 @@ type tokenReviewer struct {
 	knownSem     chan struct{}
 	knownWaiters chan struct{}
 	known        *knownTokens
+	maxWait      time.Duration
 }
 
 func (t *tokenReviewer) AuthenticateToken(ctx context.Context, token string) (*authenticator.Response, bool, error) {
@@ -278,7 +283,7 @@ func (t *tokenReviewer) authenticate(ctx context.Context, token string, managerO
 		limiter, slots, waiters = t.knownLimiter, t.knownSem, t.knownWaiters
 	}
 	if waiters != nil {
-		if err := acquireInternalVerification(ctx, slots, waiters); err != nil {
+		if err := acquireInternalVerification(ctx, slots, waiters, t.maxWait); err != nil {
 			if errors.Is(err, errTooManyReviews) {
 				t.metrics.RateLimited.Inc()
 			}
@@ -377,7 +382,7 @@ func (t *tokenReviewer) review(ctx context.Context, token string, audiences []st
 // acquireInternalVerification bounds both active cache misses and the
 // backlog waiting to start. Each active miss sends at most one TokenReview
 // at a time, including when a second audience must be checked.
-func acquireInternalVerification(ctx context.Context, slots, waiters chan struct{}) error {
+func acquireInternalVerification(ctx context.Context, slots, waiters chan struct{}, maxWait time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -392,7 +397,7 @@ func acquireInternalVerification(ctx context.Context, slots, waiters chan struct
 	default:
 		return errTooManyReviews
 	}
-	timer := time.NewTimer(internalReviewMaxWait)
+	timer := time.NewTimer(maxWait)
 	defer timer.Stop()
 	select {
 	case slots <- struct{}{}:
