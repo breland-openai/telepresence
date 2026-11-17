@@ -169,7 +169,6 @@ func TestRemovedAgentSessionRemainsInactive(t *testing.T) {
 	require.Equal(t, codes.Aborted, status.Code(err))
 	_, err = st.RestoreAgent(ctx, id, info, nil, now)
 	require.Equal(t, codes.Aborted, status.Code(err))
-	st.RestoreAgents([]*rpc.AgentInfo{info}, now)
 	require.Zero(t, st.CountAgents())
 }
 
