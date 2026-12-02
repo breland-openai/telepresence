@@ -243,17 +243,18 @@ func (c *configWatcher) reconcileLocked(ctx context.Context, key WorkloadKey, st
 	if err != nil {
 		return true, err
 	}
+	mismatched := podsWithAgentConfigMismatch(ctx, pods, state.wanted)
+	c.markPendingEviction(key, pods, mismatched)
+	// A refused agent cannot make its pod ready, including a replacement the batch is waiting for.
+	var handled bool
+	if mismatched, handled, err = c.evictRefused(ctx, wl, pods, mismatched); err != nil {
+		return true, err
+	}
 	if state.accepted != nil {
 		if !state.accepted.recovered(wl, pods) {
 			return true, nil
 		}
 		state.accepted = nil
-	}
-	mismatched := podsWithAgentConfigMismatch(ctx, pods, state.wanted)
-	c.markPendingEviction(key, pods, mismatched)
-	var handled bool
-	if mismatched, handled, err = c.evictRefused(ctx, wl, pods, mismatched); err != nil {
-		return true, err
 	}
 	if len(mismatched) == 0 {
 		if handled {

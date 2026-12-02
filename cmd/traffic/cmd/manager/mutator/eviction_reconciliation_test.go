@@ -528,6 +528,32 @@ func TestRefusedAgentPodIsEvictedOutsideBudget(t *testing.T) {
 	}
 }
 
+func TestRefusedReplacementIsEvictedBeforeBatchRecovery(t *testing.T) {
+	const ns, name = "default", "echo"
+	wanted, _, staleJSON := agentConfigs(t, ns, name, k8sapi.DeploymentKind)
+	deployment := stableDeployment(ns, name, 1, nil)
+	old := agentPod(ns, "echo-old", name, k8sapi.DeploymentKind, staleJSON, true)
+	f := newEvictionFixture(t, testutil.NewContext(t, false), k8sapi.Kinds{k8sapi.DeploymentKind}, deployment, old)
+	f.evictionsSucceed()
+	wl := k8sapi.Deployment(deployment)
+	key := workloadKeyOf(wl)
+	f.cw.requestEviction(f.ctx, wl, wanted)
+	pending, err := f.cw.reconcile(f.ctx, key)
+	require.NoError(t, err)
+	require.True(t, pending)
+	require.True(t, f.cw.isEvicted(old.UID))
+
+	replacement := agentPod(ns, "echo-replacement", name, k8sapi.DeploymentKind, staleJSON, false)
+	f.addToStore(replacement)
+	f.cw.requestEviction(f.ctx, wl, wanted)
+	require.True(t, f.cw.RefuseAgent(replacement.UID))
+	pending, err = f.cw.reconcile(f.ctx, key)
+	require.NoError(t, err)
+	assert.True(t, pending)
+	assert.True(t, f.cw.isEvicted(replacement.UID), "the refused agent cannot make its pod ready")
+	assert.Equal(t, int32(2), f.evictions.Load())
+}
+
 func TestRefuseAgentOnUnknownAndPlainlyInactivePods(t *testing.T) {
 	f, _ := degradedDeployment(t, testutil.NewContext(t, false))
 	assert.False(t, f.cw.RefuseAgent("nobody"))
