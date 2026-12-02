@@ -489,7 +489,7 @@ func TestHostStaleRequiresAbsentListenerAndUnchangedHeartbeat(t *testing.T) {
 		wantStale   bool
 	}{
 		{name: "dead", wantStale: true},
-		{name: "fresh-start", fresh: true},
+		{name: "closed-published-port", fresh: true, wantStale: true},
 		{name: "abandoned-launch", unpublished: true, wantStale: true},
 		{name: "pending-launch", unpublished: true, fresh: true},
 		{name: "timeout", initial: context.DeadlineExceeded},
@@ -524,7 +524,7 @@ func TestHostStaleRequiresAbsentListenerAndUnchangedHeartbeat(t *testing.T) {
 				require.Error(t, initial)
 			}
 			grace := 80 * time.Millisecond
-			if tc.fresh {
+			if tc.fresh && tc.unpublished {
 				grace = daemon.HostInfoGrace
 			}
 			stale, staleErr := hostDefinitelyStale(ctx, host, initial, grace)

@@ -62,13 +62,17 @@ func hostConnectorOrMissing(ctx context.Context, id *daemon.Identifier, cr *daem
 	if err = probeHostPort(ctx, host.Info.DaemonPort); err != nil {
 		var stale bool
 		stale, err = hostDefinitelyStale(ctx, host, err, daemon.HostInfoGrace)
-		if !stale {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return ctx, true, nil
+		case err != nil:
 			return ctx, false, hostUncertain(host, err)
+		case stale:
+			if err = host.Delete(ctx); err != nil {
+				return ctx, false, hostUncertain(host, err)
+			}
+			return ctx, true, nil
 		}
-		if err = host.Delete(ctx); err != nil {
-			return ctx, false, hostUncertain(host, err)
-		}
-		return ctx, true, nil
 	}
 	quick, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -138,9 +142,12 @@ func hostPortAbsent(err error) bool {
 }
 
 func hostDefinitelyStale(ctx context.Context, host *daemon.HostInfo, initialErr error, grace time.Duration) (bool, error) {
-	if !hostPortAbsent(initialErr) || time.Since(host.Stat.ModTime()) <= grace {
+	pendingLaunch := host.Info.DaemonPort == 0 && time.Since(host.Stat.ModTime()) <= grace
+	if !hostPortAbsent(initialErr) || pendingLaunch {
 		return false, initialErr
 	}
+	// A closed listener can precede removal of its info file. Observe the
+	// full grace period before taking over a published port.
 	ticker := time.NewTicker(min(200*time.Millisecond, grace))
 	defer ticker.Stop()
 	timer := time.NewTimer(grace)
@@ -165,6 +172,9 @@ func hostDefinitelyStale(ctx context.Context, host *daemon.HostInfo, initialErr 
 			return false, err
 		}
 		if final {
+			if time.Since(current.Stat.ModTime()) <= grace {
+				return false, initialErr
+			}
 			return true, nil
 		}
 	}
