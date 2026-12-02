@@ -2,8 +2,12 @@ package attach
 
 import (
 	"net"
+	"slices"
 	"strconv"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	core "k8s.io/api/core/v1"
 
 	"github.com/telepresenceio/telepresence/v2/regression_test/framework/cli"
 	"github.com/telepresenceio/telepresence/v2/regression_test/framework/managers"
@@ -16,11 +20,9 @@ import (
 // pod/IP, so their ports must differ.
 const secondaryContainerPort = 8081
 
-// podConvergeTimeout/podConvergePollInterval bound assertPodContainers'
-// wait for a rollout's outgoing pod to finish terminating, leaving exactly
-// one pod to judge.
+// Allow time for the outgoing pod to terminate and its replacement to become ready.
 const (
-	podConvergeTimeout      = 60 * time.Second
+	podConvergeTimeout      = 120 * time.Second
 	podConvergePollInterval = 2 * time.Second
 )
 
@@ -128,10 +130,9 @@ func (s *Container) Test_ContainerReplace() {
 	// The secondary's port is service-less and unnamed, so it is targeted
 	// by number.
 	a := conn.Replace(t, wl, rt.ToLocal(ls, strconv.Itoa(secondaryContainerPort)), cli.MountFalse(), cli.Container("secondary"), cli.ShowEnv())
-	waitRollout(&s.Suite, wl)
 	s.Require().NotNil(a.Replace, "replace response should include InterceptInfo")
 	s.Equal("secondary", a.Replace.Environment["TP_TEST_TAG"])
-	assertPodContainers(&s.Suite, wl, true, false)
+	assertReadyPodContainers(&s.Suite, wl, true, false)
 
 	// The Service still routes to the live primary, while the replaced
 	// secondary's port routes to the local echo.
@@ -143,8 +144,7 @@ func (s *Container) Test_ContainerReplace() {
 	// must name the container explicitly too.
 	_, stderr, err = s.CLI().Run(s.Ctx(), "detach", wl.Name, "--container", "secondary", "-n", wl.Namespace)
 	s.Require().NoError(err, "detach: %s", stderr)
-	waitRollout(&s.Suite, wl)
-	assertPodContainers(&s.Suite, wl, true, true)
+	assertReadyPodContainers(&s.Suite, wl, true, true)
 
 	a = conn.Intercept(t, wl, rt.ToLocal(ls, "http"), cli.MountFalse(), cli.ShowEnv())
 	rt.RoutedToLocal(t, wl.ServiceURL(), ls)
@@ -153,41 +153,27 @@ func (s *Container) Test_ContainerReplace() {
 	a.Detach(t)
 }
 
-// assertPodContainers asserts wl's pods converge on a single pod (kubectl
-// get pod -l app=<wl.Name>) that has, or lacks, containers named wl.Name
-// (the primary) and "secondary". A rollout's outgoing pod can linger in
-// Terminating after `rollout status` returns, so this polls until exactly
-// one pod remains and its containers match, rather than judging the first
-// listing.
-func assertPodContainers(s *rt.Suite, wl *rt.Workload, wantPrimary, wantSecondary bool) {
-	t := s.T()
-	var lastSeen []map[string]bool
-	s.Require().Eventually(func() bool {
-		var pods struct {
-			Items []struct {
-				Spec struct {
-					Containers []struct {
-						Name string `json:"name"`
-					} `json:"containers"`
-				} `json:"spec"`
-			} `json:"items"`
+// assertReadyPodContainers waits for one ready pod with the expected app containers.
+func assertReadyPodContainers(s *rt.Suite, wl *rt.Workload, wantPrimary, wantSecondary bool) {
+	s.T().Helper()
+	s.Require().EventuallyWithT(func(c *assert.CollectT) {
+		var pods core.PodList
+		err := s.R().KubectlJSON(s.Ctx(), wl.Namespace, &pods, "get", "pod", "-l", "app="+wl.Name)
+		if !assert.NoError(c, err) || !assert.Len(c, pods.Items, 1) {
+			return
 		}
-		if err := s.R().KubectlJSON(s.Ctx(), wl.Namespace, &pods, "get", "pod", "-l", "app="+wl.Name); err != nil {
-			t.Fatalf("get pod -l app=%s: %v", wl.Name, err)
+		pod := pods.Items[0]
+		assert.Nil(c, pod.DeletionTimestamp, "pod %s is terminating", pod.Name)
+		assert.True(c, slices.ContainsFunc(pod.Status.Conditions, func(condition core.PodCondition) bool {
+			return condition.Type == core.PodReady && condition.Status == core.ConditionTrue
+		}), "pod %s is ready", pod.Name)
+		hasContainer := func(name string) bool {
+			return slices.ContainsFunc(pod.Spec.Containers, func(container core.Container) bool {
+				return container.Name == name
+			})
 		}
-		lastSeen = lastSeen[:0]
-		for _, p := range pods.Items {
-			names := make(map[string]bool, len(p.Spec.Containers))
-			for _, c := range p.Spec.Containers {
-				names[c.Name] = true
-			}
-			lastSeen = append(lastSeen, names)
-		}
-		if len(lastSeen) != 1 {
-			return false
-		}
-		return lastSeen[0][wl.Name] == wantPrimary && lastSeen[0]["secondary"] == wantSecondary
+		assert.Equal(c, wantPrimary, hasContainer(wl.Name), "primary container in pod %s", pod.Name)
+		assert.Equal(c, wantSecondary, hasContainer("secondary"), "secondary container in pod %s", pod.Name)
 	}, podConvergeTimeout, podConvergePollInterval,
-		"pods for %s never converged to one pod with primary=%v secondary=%v (last: %v)",
-		wl.Name, wantPrimary, wantSecondary, &lastSeen)
+		"expected one ready pod for %s with primary=%v secondary=%v", wl.Name, wantPrimary, wantSecondary)
 }

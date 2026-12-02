@@ -112,7 +112,9 @@ func runCell(s *rt.Suite, verb string, tpl workloads.Template) {
 
 	if !tpl.NoService && (verb == "intercept" || verb == "replace") {
 		if verb == "replace" {
-			waitRollout(s, wl)
+			// Detach can evict pods at the same workload revision. Wait for the
+			// restored app before starting the HTTP probe.
+			assertReadyPodContainers(s, wl, true, false)
 		}
 		rt.RoutedToCluster(t, wl.ServiceURL())
 	}
