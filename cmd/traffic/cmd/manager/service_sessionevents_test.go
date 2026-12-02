@@ -372,9 +372,6 @@ func TestWatchSessionEvents_InactiveAgentFiltered(t *testing.T) {
 	aliceSess, err := client.ArriveAsClient(ctx, testClients["alice"])
 	req.NoError(err)
 
-	wse, err := client.WatchSessionEvents(ctx, &rpc.SessionEventsRequest{Session: aliceSess})
-	req.NoError(err)
-
 	inactiveAgent := proto.Clone(testAgents["hello"]).(*rpc.AgentInfo)
 	inactiveAgent.PodUid = "inactive-pod-uid"
 

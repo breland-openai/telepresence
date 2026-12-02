@@ -28,6 +28,10 @@ RBAC.
   configuration of a namespace only where the caller's Kubernetes identity
   holds a Telepresence grant, and removes traffic-agents only for a caller
   that holds one.
+- **Routing observers are authorized separately.** An in-cluster routing
+  controller needs a verified bearer token and a dedicated namespace grant to
+  observe routing data for other clients' intercepts. Client and agent watches
+  require a session and remain limited to their own intercepts or workload.
 
 The net effect: a workload with mere network reachability to the
 traffic-manager can no longer intercept arbitrary namespaces or act on other
@@ -203,8 +207,8 @@ The traffic-manager's authentication posture is controlled by the Helm value
 
 | Mode | Behavior |
 |------|----------|
-| `disabled` | No token validation at all. |
-| `permissive` | Tokens are validated and used for authorization checks and session binding, but a call with a missing or invalid token is served as unauthenticated. Decisions are logged for audit. |
+| `disabled` | No general token validation. The routing observer still requires a verified token and its separate grant. |
+| `permissive` | Tokens are validated and used for authorization checks and session binding; generally, calls lacking or failing authentication are accepted and decisions are logged for audit. The routing observer still requires a verified token and its separate grant. |
 | `enforcing` (default) | Calls without a valid bearer token are rejected (`Unauthenticated`), and an unauthorized intercept is rejected (`PermissionDenied`). |
 
 In every mode, a call whose token could not be checked because the
@@ -241,6 +245,15 @@ unreachable, for example because the API server is down, the traffic-manager
 reports `Unavailable` instead of rejecting the call as unauthenticated or
 unauthorized. An infrastructure outage can then be told apart from an actual
 denial.
+
+The internal `WatchInterceptRoutes` API requires a Kubernetes bearer token for
+the `traffic-manager` audience and the `watch interceptroutes.telepresence.io`
+grant in every explicitly requested namespace in all three modes. It rejects
+tokens intended only for the Kubernetes API and tokens minted by the external
+listener. It returns only routing fields and closes after five minutes so the
+controller reconnects with its current token and repeats authorization. The
+external listener does not serve this API. See [Routing observers](rbac.md#routing-observers)
+for the dedicated RBAC.
 
 ### Moving an existing installation to `enforcing`
 
