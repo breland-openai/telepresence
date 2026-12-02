@@ -100,7 +100,9 @@ func MainWithEnv(ctx context.Context) (err error) {
 	}
 	clog.Infof(ctx, "Internal TokenReview limits: QPS=%g burst=%d maxConcurrent=%d maxWaiting=%d maxWait=%s",
 		limits.QPS, limits.Burst, limits.MaxConcurrent, limits.MaxWaiting, limits.MaxWait)
-	ari, err := argorollouts.NewForConfig(cfg)
+	argoConfig := rest.CopyConfig(cfg)
+	argoConfig.RateLimiter = managerutil.NewKubeRateLimiter(argoConfig.QPS, argoConfig.Burst, nil)
+	ari, err := argorollouts.NewForConfig(argoConfig)
 	if err != nil {
 		return fmt.Errorf("unable to create the Argo Rollouts Interface from InClusterConfig: %w", err)
 	}

@@ -427,7 +427,13 @@ func serviceWorkloads(ctx context.Context, spec *rpc.InterceptSpec, primary k8sa
 	workloads := map[string]k8sapi.Workload{
 		participantKey(primary.GetNamespace(), string(primary.GetKind()), primary.GetName()): primary,
 	}
-	discovered, known, err := discoverServiceWorkloads(ctx, spec)
+	var discovered []k8sapi.Workload
+	var known bool
+	err := managerutil.RetryKubeRead(ctx, func() error {
+		var err error
+		discovered, known, err = discoverServiceWorkloads(ctx, spec)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -543,6 +549,8 @@ func serviceVerificationFailure(err error, target any) error {
 		code = codes.Canceled
 	case errors.Is(err, context.DeadlineExceeded) || k8sErrors.IsTimeout(err) || k8sErrors.IsServerTimeout(err) || code == codes.DeadlineExceeded:
 		code = codes.DeadlineExceeded
+	case managerutil.IsKubeRateLimitDeadline(err):
+		return status.Errorf(codes.Unavailable, "Kubernetes client rate limit prevented verification of shared-Service coverage for %s. Retry the intercept: %v", target, err)
 	case k8sErrors.IsTooManyRequests(err) || code == codes.ResourceExhausted:
 		code = codes.ResourceExhausted
 	case code == codes.Unavailable || !k8sErrors.IsNotFound(err) && transientSidecarLookup(err):
@@ -994,6 +1002,9 @@ func (s *State) AddIntercept(ctx context.Context, cir *rpc.CreateInterceptReques
 	} else {
 		primaryConfig, primaryAgents, err = s.ensureAgent(ctx, wl, s.isExtended(spec), false, spec, rp)
 		if err != nil {
+			if serviceScopedIntercept(spec) && managerutil.IsKubeRateLimitDeadline(err) {
+				return nil, nil, serviceVerificationFailure(err, wl)
+			}
 			return nil, nil, err
 		}
 		serviceWorkloads, err = s.ensureServiceWorkloads(ctx, spec, wl, primaryConfig, primaryAgents, rp, client)
@@ -1319,7 +1330,9 @@ func (s *State) ensureAgent(parentCtx context.Context, wl k8sapi.Workload, exten
 	}
 	as, err := s.waitForSidecarAgent(ctx, wl, sc.AgentName, sc.Namespace, cfgJSON, failedCreateCh)
 	if err != nil {
-		waitOutcome = sidecarAgentWaitFailed
+		if !managerutil.IsKubeRateLimitDeadline(err) {
+			waitOutcome = sidecarAgentWaitFailed
+		}
 		return nil, nil, err
 	}
 	waitOutcome = sidecarAgentWaitSucceeded

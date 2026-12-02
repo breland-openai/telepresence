@@ -88,9 +88,12 @@ injected configuration and can cause pod replacement.
 ### Shared Service verification failures
 
 A transient failure while verifying participants fails intercept creation and
-preserves the requested Service identity. Kubernetes throttling during these
-checks returns `ResourceExhausted`, a timeout returns `DeadlineExceeded`,
-and cancellation returns `Canceled`. The manager checks the request context
+preserves the requested Service identity. The manager retries local client rate
+limiter deadline refusals during Pod and owner verification with bounded
+backoff. If the limiter still prevents verification, the manager returns
+`Unavailable`. Kubernetes API throttling returns `ResourceExhausted`, a
+timeout returns `DeadlineExceeded`, and cancellation returns `Canceled`.
+The manager checks the request context
 when publishing the intercept. If cancellation has reached that point, the
 client sees no new route and later agent approvals have nothing to activate.
 An intercept already published when the caller disconnects still requires
