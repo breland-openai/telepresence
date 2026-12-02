@@ -41,6 +41,18 @@ and the traffic-agent have gRPC servers that the clients connect to. They are co
 
 The `trafficManager` structure of the Helm chart configures the behavior of the Telepresence traffic manager.
 
+### Kubernetes client rate limits
+
+Set `KUBE_API_QPS` and `KUBE_API_BURST` in the chart's `extraEnv` to tune
+the traffic manager's Kubernetes request rate and burst at startup. QPS
+must be a positive finite number and defaults to `50`. Burst must be a
+positive integer and defaults to `100`. TokenReview has its own settings.
+
+The `telepresence_kube_client_rate_limit_failures_total` Prometheus counter
+tracks failed local waits on the shared Kubernetes client. Its `reason`
+label is `would_exceed_deadline`, `canceled`, or `other`. Successful waits
+and HTTP responses, including HTTP 429, do not increment it.
+
 ### Experimental cached sidecar checks
 
 The traffic-manager setting `CACHED_POD_CHECKS` defaults to `false`. When
@@ -76,9 +88,12 @@ injected configuration and can cause pod replacement.
 ### Shared Service verification failures
 
 A transient failure while verifying participants fails intercept creation and
-preserves the requested Service identity. Kubernetes throttling during these
-checks returns `ResourceExhausted`, a timeout returns `DeadlineExceeded`,
-and cancellation returns `Canceled`. The manager checks the request context
+preserves the requested Service identity. The manager retries local client rate
+limiter deadline refusals during Pod and owner verification with bounded
+backoff. If the limiter still prevents verification, the manager returns
+`Unavailable`. Kubernetes API throttling returns `ResourceExhausted`, a
+timeout returns `DeadlineExceeded`, and cancellation returns `Canceled`.
+The manager checks the request context
 when publishing the intercept. If cancellation has reached that point, the
 client sees no new route and later agent approvals have nothing to activate.
 An intercept already published when the caller disconnects still requires

@@ -161,6 +161,12 @@ func (s *sidecarAgentArrival) retry(ctx context.Context, mm mutator.Map, arrived
 }
 
 func (s *sidecarAgentArrival) check(ctx context.Context, mm mutator.Map, arrived map[string]*AgentSession, id tunnel.SessionID, agent *AgentSession) error {
+	return managerutil.RetryKubeRead(ctx, func() error {
+		return s.checkOnce(ctx, mm, arrived, id, agent)
+	})
+}
+
+func (s *sidecarAgentArrival) checkOnce(ctx context.Context, mm mutator.Map, arrived map[string]*AgentSession, id tunnel.SessionID, agent *AgentSession) error {
 	delete(s.pending, id)
 	if mm.IsInactive(k8stypes.UID(agent.PodUid)) {
 		clog.Debugf(ctx, "Agent %s(%s) is blacklisted", agent.PodName, agent.PodIp)
@@ -173,7 +179,7 @@ func (s *sidecarAgentArrival) check(ctx context.Context, mm mutator.Map, arrived
 	defer cancel()
 	pod, err := k8sapi.GetK8sInterface(lookupCtx).CoreV1().Pods(agent.Namespace).Get(lookupCtx, agent.PodName, meta.GetOptions{})
 	if err != nil {
-		if ctx.Err() != nil || lookupCtx.Err() != nil || transientSidecarLookup(err) {
+		if pollSidecarLookup(ctx, lookupCtx, err) {
 			s.pending[id] = agent
 			return nil
 		}
@@ -185,7 +191,7 @@ func (s *sidecarAgentArrival) check(ctx context.Context, mm mutator.Map, arrived
 	}
 	owned, err := mutator.PodOwnedByWorkload(lookupCtx, s.work, pod)
 	if err != nil {
-		if ctx.Err() != nil || lookupCtx.Err() != nil || transientSidecarLookup(err) {
+		if pollSidecarLookup(ctx, lookupCtx, err) {
 			s.pending[id] = agent
 			return nil
 		}
@@ -199,6 +205,10 @@ func (s *sidecarAgentArrival) check(ctx context.Context, mm mutator.Map, arrived
 	clog.Debugf(ctx, "Agent %s(%s) belongs to workload %s and carries the requested configuration", agent.PodName, agent.PodIp, s.work)
 	arrived[agent.PodUid] = agent
 	return nil
+}
+
+func pollSidecarLookup(ctx, lookupCtx context.Context, err error) bool {
+	return !managerutil.IsKubeRateLimitDeadline(err) && (ctx.Err() != nil || lookupCtx.Err() != nil || transientSidecarLookup(err))
 }
 
 func (s *State) cachedSidecarAgents(

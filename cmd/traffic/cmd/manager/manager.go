@@ -21,7 +21,6 @@ import (
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/keepalive"
 	"k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	argorollouts "github.com/datawire/argo-rollouts-go-client/pkg/client/clientset/versioned"
@@ -88,9 +87,9 @@ func MainWithEnv(ctx context.Context) (err error) {
 	// pod-reconciliation paths. client-go's default 5 QPS / 10 burst budget is too
 	// small for clusters with many watched namespaces and can make unrelated
 	// workload reconciliation queue for longer than the webhook timeout.
-	cfg.QPS = 50
-	cfg.Burst = 100
-	ki, err := kubernetes.NewForConfig(cfg)
+	cfg.QPS, cfg.Burst = env.KubeAPILimits()
+	kubeLimiterFailures := newKubeClientRateLimitFailures()
+	ki, err := newKubeClient(cfg, kubeLimiterFailures)
 	if err != nil {
 		return fmt.Errorf("unable to create the Kubernetes Interface from InClusterConfig: %w", err)
 	}
@@ -101,7 +100,9 @@ func MainWithEnv(ctx context.Context) (err error) {
 	}
 	clog.Infof(ctx, "Internal TokenReview limits: QPS=%g burst=%d maxConcurrent=%d maxWaiting=%d maxWait=%s",
 		limits.QPS, limits.Burst, limits.MaxConcurrent, limits.MaxWaiting, limits.MaxWait)
-	ari, err := argorollouts.NewForConfig(cfg)
+	argoConfig := rest.CopyConfig(cfg)
+	argoConfig.RateLimiter = managerutil.NewKubeRateLimiter(argoConfig.QPS, argoConfig.Burst, nil)
+	ari, err := argorollouts.NewForConfig(argoConfig)
 	if err != nil {
 		return fmt.Errorf("unable to create the Argo Rollouts Interface from InClusterConfig: %w", err)
 	}
@@ -203,6 +204,7 @@ func MainWithEnv(ctx context.Context) (err error) {
 
 		g.Go("config", namespaces.Listen)
 		if env.PrometheusPort != 0 {
+			prometheus.MustRegister(kubeLimiterFailures)
 			g.Go("prometheus", mgr.servePrometheus)
 		}
 		if env.TunnelQuicPort != 0 {
