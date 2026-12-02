@@ -12,7 +12,27 @@ type GRPCClientStream interface {
 	CloseSend() error
 }
 
-func NewClientStream(ctx context.Context, tag Tag, grpcStream GRPCClientStream, id ConnID, sessionID SessionID, callDelay, dialTimeout time.Duration) (Stream, error) {
+func NewClientStream(ctx context.Context, tag Tag, grpcStream GRPCClientStream, id ConnID, sessionID SessionID, callDelay, dialTimeout time.Duration) (result Stream, err error) {
+	// A silent QUIC peer can hold a TCP forwarder slot forever. Bound only
+	// the initial exchange; an established stream may outlive the dial budget.
+	if q, ok := grpcStream.(*quicClientStream); ok {
+		if budget := dialTimeout + callDelay; budget > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, budget)
+			defer cancel()
+		}
+		// Raw QUIC reads and writes do not observe the per-flow context.
+		stop := context.AfterFunc(ctx, q.abort)
+		defer func() {
+			if !stop() {
+				result, err = nil, fmt.Errorf("initial QUIC tunnel handshake: %w", ctx.Err())
+			}
+			if err != nil {
+				q.CloseRecv()
+			}
+		}()
+	}
+
 	s := &clientStream{stream: newStream(tag, grpcStream)}
 	s.id = id
 	s.roundtripLatency = callDelay
