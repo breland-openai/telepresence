@@ -253,7 +253,7 @@ func (s *MgrapiManagerCalls) Test_ExcludedEnvSurvivesManagerRestart() {
 	wl := s.Workload(tpl)
 	conn := s.Connect()
 
-	a := conn.Ingest(t, wl, cli.MountFalse())
+	a := conn.Ingest(t, wl, cli.MountFalse(), cli.ShowEnv())
 	s.Require().NotNil(a.Ingest)
 	s.mgrapiRequireExcludedAbsent(a.Ingest.Environment, "before the restart")
 	a.Detach(t)
@@ -271,7 +271,7 @@ func (s *MgrapiManagerCalls) Test_ExcludedEnvSurvivesManagerRestart() {
 		return false
 	}, 2*time.Minute, 2*time.Second, "the agent of %s should reconnect to the restarted manager", wl.Name)
 
-	a = conn.Ingest(t, wl, cli.MountFalse())
+	a = conn.Ingest(t, wl, cli.MountFalse(), cli.ShowEnv())
 	s.Require().NotNil(a.Ingest)
 	s.mgrapiRequireExcludedAbsent(a.Ingest.Environment, "after the restart")
 	a.Detach(t)

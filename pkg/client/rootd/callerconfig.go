@@ -49,16 +49,17 @@ var callerSections = map[string]callerSection{ //nolint:gochecknoglobals // cons
 // that carries text, keyed by "<section>.<field>" using JSON names. Text can name a file, so each
 // entry says why the field is safe.
 var callerStringFields = map[string]string{ //nolint:gochecknoglobals // constant
-	"cluster.defaultManagerNamespace": "a Kubernetes namespace name",
-	"cluster.mappedNamespaces":        "Kubernetes namespace names",
-	"cluster.managerAddress":          "an address that the session dials, like the server in the kubeconfig",
-	"cluster.managerServerCA":         "reduced to inline PEM; see inlineManagerServerCA",
-	"cluster.virtualIPSubnet":         "deprecated, and parsed only when the configuration file is loaded",
-	"dns.error":                       "a message",
-	"dns.includeSuffixes":             "DNS name suffixes",
-	"dns.excludeSuffixes":             "DNS name suffixes",
-	"dns.excludes":                    "DNS names",
-	"dns.mappings":                    "DNS names",
+	"cluster.defaultManagerNamespace":  "a Kubernetes namespace name",
+	"cluster.mappedNamespaces":         "Kubernetes namespace names",
+	"cluster.managerAddress":           "an address that the session dials, like the server in the kubeconfig",
+	"cluster.managerServerCA":          "reduced to inline PEM; see inlineManagerServerCA",
+	"cluster.virtualIPSubnet":          "deprecated, and parsed only when the configuration file is loaded",
+	"dns.error":                        "a message",
+	"dns.includeSuffixes":              "DNS name suffixes",
+	"dns.excludeSuffixes":              "DNS name suffixes",
+	"dns.excludes":                     "DNS names",
+	"dns.mappings":                     "DNS names",
+	"dns.preserveLocalClusterDNSNames": "validated DNS names",
 }
 
 // sessionConfig returns the client configuration for a session. It is the root daemon's own configuration
@@ -81,6 +82,7 @@ func sessionConfig(ctx context.Context, own client.Config, callerJSON []byte, ma
 	d := cfg.DNS()
 	d.IncludeSuffixes = dns.ValidNames(ctx, "include suffix", d.IncludeSuffixes, true)
 	d.ExcludeSuffixes = dns.ValidNames(ctx, "exclude suffix", d.ExcludeSuffixes, true)
+	d.PreserveLocalClusterDNSNames = dns.ValidNames(ctx, "local cluster DNS name", d.PreserveLocalClusterDNSNames, false)
 	ca, err := inlineManagerServerCA(cfg.Cluster().ManagerServerCA)
 	if err != nil {
 		return nil, err

@@ -59,7 +59,7 @@ func TestReconcileBatchesByAllowedUnavailability(t *testing.T) {
 	assert.False(t, pending, "every pod carries the wanted config")
 	assert.Equal(t, int32(6), f.evictions.Load())
 	assert.Zero(t, f.patches("deployments"), "no rollout was needed")
-	assert.Zero(t, f.gets("deployments"), "workloads are read from the cache")
+	assert.Positive(t, f.gets("deployments"), "the worker verifies physical workload identity")
 	assert.Zero(t, f.cw.pendingRequests.Load())
 }
 
@@ -269,6 +269,9 @@ func TestMissedTransitionIsRecoveredByRequeue(t *testing.T) {
 	podStore := f.store(&core.Pod{})
 	f.evictionReactor(func(eviction *policy.Eviction) error {
 		replacement := agentPod(ns, "new-"+eviction.Name, name, k8sapi.DeploymentKind, wantedJSON, true)
+		if err := f.client.Tracker().Add(replacement); err != nil {
+			return err
+		}
 		return podStore.Add(replacement)
 	})
 
@@ -296,7 +299,7 @@ func TestPodReadyEventWakesPendingWorkload(t *testing.T) {
 		q.Forget(key)
 	}
 
-	f.cw.podChanged(f.ctx, pod)
+	f.cw.enqueueEvictionPod(pod)
 	assert.Zero(t, q.Len(), "a pod of a workload without a request is ignored")
 
 	wl := k8sapi.Deployment(deployment)
@@ -304,12 +307,12 @@ func TestPodReadyEventWakesPendingWorkload(t *testing.T) {
 	require.Equal(t, 1, q.Len())
 	drain()
 
-	f.cw.podChanged(f.ctx, pod)
+	f.cw.enqueueEvictionPod(pod)
 	assert.Equal(t, 1, q.Len(), "a pod of a requested workload wakes it")
 	drain()
 
 	other := agentPod(ns, "other-0", "other", k8sapi.DeploymentKind, "", true)
-	f.cw.podChanged(f.ctx, other)
+	f.cw.enqueueEvictionPod(other)
 	assert.Zero(t, q.Len(), "a pod of another workload does not")
 }
 
@@ -493,6 +496,7 @@ func TestDroppedAgentConfigStopsEvictions(t *testing.T) {
 	}
 
 	f.removeFromStore(withAgent)
+	f.addToStore(agentPod(ns, "echo-bare-replacement", name, k8sapi.DeploymentKind, "", true))
 	pending, err = f.cw.reconcile(f.ctx, key)
 	require.NoError(t, err)
 	assert.False(t, pending)
@@ -522,6 +526,32 @@ func TestRefusedAgentPodIsEvictedOutsideBudget(t *testing.T) {
 	for _, id := range []types.UID{"echo-1", "echo-2", "echo-3"} {
 		assert.False(t, f.cw.isEvicted(id))
 	}
+}
+
+func TestRefusedReplacementIsEvictedBeforeBatchRecovery(t *testing.T) {
+	const ns, name = "default", "echo"
+	wanted, _, staleJSON := agentConfigs(t, ns, name, k8sapi.DeploymentKind)
+	deployment := stableDeployment(ns, name, 1, nil)
+	old := agentPod(ns, "echo-old", name, k8sapi.DeploymentKind, staleJSON, true)
+	f := newEvictionFixture(t, testutil.NewContext(t, false), k8sapi.Kinds{k8sapi.DeploymentKind}, deployment, old)
+	f.evictionsSucceed()
+	wl := k8sapi.Deployment(deployment)
+	key := workloadKeyOf(wl)
+	f.cw.requestEviction(f.ctx, wl, wanted)
+	pending, err := f.cw.reconcile(f.ctx, key)
+	require.NoError(t, err)
+	require.True(t, pending)
+	require.True(t, f.cw.isEvicted(old.UID))
+
+	replacement := agentPod(ns, "echo-replacement", name, k8sapi.DeploymentKind, staleJSON, false)
+	f.addToStore(replacement)
+	f.cw.requestEviction(f.ctx, wl, wanted)
+	require.True(t, f.cw.RefuseAgent(replacement.UID))
+	pending, err = f.cw.reconcile(f.ctx, key)
+	require.NoError(t, err)
+	assert.True(t, pending)
+	assert.True(t, f.cw.isEvicted(replacement.UID), "the refused agent cannot make its pod ready")
+	assert.Equal(t, int32(2), f.evictions.Load())
 }
 
 func TestRefuseAgentOnUnknownAndPlainlyInactivePods(t *testing.T) {

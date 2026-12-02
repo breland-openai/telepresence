@@ -74,11 +74,9 @@ func (s *HelmUpgradeDefaults) upgradeWithoutValues(ns string) {
 	requireManagerReady(s.T(), s.Ctx(), s.R(), ns)
 }
 
-// Test_UnsetModeBecomesEnforcing installs a chart that defaults to
-// permissive, without setting the mode, and upgrades. The new chart's
-// default applies, so the release ends up enforcing, with the image of the
-// version under test.
-func (s *HelmUpgradeDefaults) Test_UnsetModeBecomesEnforcing() {
+// Test_UnsetModeStaysPermissive upgrades a release with an unset mode to the
+// version under test and confirms it still uses permissive mode.
+func (s *HelmUpgradeDefaults) Test_UnsetModeStaysPermissive() {
 	t := s.T()
 	ctx := s.Ctx()
 	r := s.R()
@@ -89,24 +87,24 @@ func (s *HelmUpgradeDefaults) Test_UnsetModeBecomesEnforcing() {
 	s.True(strings.HasSuffix(managerImage(t, ctx, r, ns), "/tel2:"+releasedChartVersion), "image before the upgrade")
 
 	s.upgradeWithoutValues(ns)
-	s.Equal("enforcing", managerAuthMode(t, ctx, r, ns), "mode after an upgrade without value flags")
+	s.Equal("permissive", managerAuthMode(t, ctx, r, ns), "mode after an upgrade without value flags")
 	s.True(strings.HasSuffix(managerImage(t, ctx, r, ns), "/tel2:"+r.Version().String()), "image after the upgrade")
 }
 
-// Test_ExplicitPermissiveStaysPermissive sets the mode at install time. An
+// Test_ExplicitEnforcingStaysEnforcing sets the mode at install time. An
 // upgrade without value flags keeps the value and moves to the image of the
 // version under test.
-func (s *HelmUpgradeDefaults) Test_ExplicitPermissiveStaysPermissive() {
+func (s *HelmUpgradeDefaults) Test_ExplicitEnforcingStaysEnforcing() {
 	t := s.T()
 	ctx := s.Ctx()
 	r := s.R()
 	ns := rt.PrivateUnmanagedNamespace(rt.Env{Ctx: ctx, T: t, R: r}, "upgrade-keep")
 
-	s.installReleased(ns, "--set", "security.authentication.mode=permissive")
-	s.Equal("permissive", managerAuthMode(t, ctx, r, ns), "mode before the upgrade")
+	s.installReleased(ns, "--set", "security.authentication.mode=enforcing")
+	s.Equal("enforcing", managerAuthMode(t, ctx, r, ns), "mode before the upgrade")
 	s.True(strings.HasSuffix(managerImage(t, ctx, r, ns), "/tel2:"+releasedChartVersion), "image before the upgrade")
 
 	s.upgradeWithoutValues(ns)
-	s.Equal("permissive", managerAuthMode(t, ctx, r, ns), "mode after an upgrade without value flags")
+	s.Equal("enforcing", managerAuthMode(t, ctx, r, ns), "mode after an upgrade without value flags")
 	s.True(strings.HasSuffix(managerImage(t, ctx, r, ns), "/tel2:"+r.Version().String()), "image after the upgrade")
 }

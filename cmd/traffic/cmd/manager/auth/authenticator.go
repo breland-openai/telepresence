@@ -45,16 +45,12 @@ const (
 // Authenticator validates bearer tokens using cached Kubernetes TokenReviews, or,
 // first, a store of tokens minted by the x509 auth listener.
 type Authenticator struct {
-	token    authenticator.Token
-	minted   *MintedTokens
-	reviewer *tokenReviewer
-	metrics  *Metrics
-
-	// noManagerAudience remembers tokens the manager-audience review cannot
-	// validate, so Authenticate goes straight to the no-audience review. A
-	// token's audiences are a property of the token string, so an entry
-	// never goes stale; the bound only caps memory.
-	noManagerAudience audienceMemo
+	token         authenticator.Token
+	managerToken  authenticator.Token
+	minted        *MintedTokens
+	reviewer      *tokenReviewer
+	metrics       *Metrics
+	reviewMetrics *tokenReviewMetrics
 }
 
 // Option configures an Authenticator constructed by NewAuthenticator.
@@ -69,28 +65,54 @@ func WithMintedTokens(m *MintedTokens) Option {
 }
 
 // WithMetrics makes the Authenticator record cache hits, first/fallback TokenReview
-// calls, invalid tokens, and API-server failures on m. Intended for the external
-// listener, whose Authenticator is otherwise unshared with the internal one.
+// calls, invalid tokens, and API-server failures on m. Each listener uses its
+// own Authenticator and metrics label.
 func WithMetrics(m *Metrics) Option {
 	return func(a *Authenticator) {
 		a.metrics = m
 	}
 }
 
-// WithReviewAdmission bounds the rate and concurrency of TokenReviews -- the
-// expensive, API-server-bound step -- with the external admission constants.
-// Cached tokens never enter admission; only a review pays it. Each
-// Authenticator gets its own limiters, so the internal and external listeners
-// cannot exhaust each other's budget. A token this Authenticator has accepted
-// before is re-reviewed under a separate budget, so a flood of unknown tokens
-// cannot lock out callers that were already admitted.
+// InternalReviewLimits bounds TokenReviews from uncached internal credentials.
+type InternalReviewLimits struct {
+	QPS           float32       `env:"QPS"`
+	Burst         int           `env:"BURST"`
+	MaxConcurrent int           `env:"MAX_CONCURRENT"`
+	MaxWaiting    int           `env:"MAX_WAITING"`
+	MaxWait       time.Duration `env:"MAX_WAIT"`
+}
+
+// DefaultInternalReviewLimits returns the Traffic Manager startup defaults.
+func DefaultInternalReviewLimits() InternalReviewLimits {
+	return InternalReviewLimits{
+		QPS: 100, Burst: 200, MaxConcurrent: 128, MaxWaiting: 200, MaxWait: time.Second,
+	}
+}
+
+// WithReviewAdmission bounds TokenReviews from the external listener.
 func WithReviewAdmission() Option {
 	return func(a *Authenticator) {
-		a.reviewer.limiter = rate.NewLimiter(rate.Limit(externalAuthQPS), externalAuthBurst)
-		a.reviewer.sem = make(chan struct{}, externalMaxConcurrentAuth)
-		a.reviewer.knownLimiter = rate.NewLimiter(rate.Limit(externalAuthQPS), externalAuthBurst)
-		a.reviewer.knownSem = make(chan struct{}, externalMaxConcurrentAuth)
-		a.reviewer.known = &knownTokens{}
+		t := a.reviewer
+		t.limiter = rate.NewLimiter(rate.Limit(externalAuthQPS), externalAuthBurst)
+		t.sem = make(chan struct{}, externalMaxConcurrentAuth)
+		t.knownLimiter = rate.NewLimiter(rate.Limit(externalAuthQPS), externalAuthBurst)
+		t.knownSem = make(chan struct{}, externalMaxConcurrentAuth)
+		t.known = &knownTokens{}
+	}
+}
+
+// WithInternalReviewAdmission holds a slot through a credential's audience checks.
+func WithInternalReviewAdmission(limits InternalReviewLimits) Option {
+	return func(a *Authenticator) {
+		t := a.reviewer
+		t.limiter = rate.NewLimiter(rate.Limit(limits.QPS), limits.Burst)
+		t.sem = make(chan struct{}, limits.MaxConcurrent)
+		t.waiters = make(chan struct{}, limits.MaxWaiting)
+		t.maxWait = limits.MaxWait
+		t.knownLimiter = rate.NewLimiter(rate.Limit(limits.QPS), limits.Burst)
+		t.knownSem = make(chan struct{}, limits.MaxConcurrent)
+		t.knownWaiters = make(chan struct{}, limits.MaxWaiting)
+		t.known = &knownTokens{}
 	}
 }
 
@@ -98,9 +120,11 @@ func WithReviewAdmission() Option {
 func NewAuthenticator(ci kubernetes.Interface, opts ...Option) *Authenticator {
 	reviewer := &tokenReviewer{client: ci}
 	a := &Authenticator{
-		token:    cache.New(reviewer, false, successCacheTTL, failureCacheTTL),
-		reviewer: reviewer,
-		metrics:  unregisteredMetrics(),
+		token:         cache.New(reviewer, false, successCacheTTL, failureCacheTTL),
+		managerToken:  cache.New(authenticator.TokenFunc(reviewer.authenticateManager), false, successCacheTTL, failureCacheTTL),
+		reviewer:      reviewer,
+		metrics:       unregisteredMetrics(),
+		reviewMetrics: newTokenReviewMetrics(),
 	}
 	for _, opt := range opts {
 		opt(a)
@@ -108,6 +132,7 @@ func NewAuthenticator(ci kubernetes.Interface, opts ...Option) *Authenticator {
 	// The reviewer only needs metrics wired once opts (which may set a.metrics) have
 	// all run.
 	reviewer.metrics = a.metrics
+	reviewer.reviewMetrics = a.reviewMetrics
 	return a
 }
 
@@ -119,66 +144,32 @@ func (a *Authenticator) Authenticate(ctx context.Context, token string) (*Princi
 			return p, nil
 		}
 	}
-	hash := sha256.Sum256([]byte(token))
-	skipAudience := a.noManagerAudience.has(hash)
-	if !skipAudience {
-		resp, ok, err := a.reviewCounted(authenticator.WithAudiences(ctx, authenticator.Audiences{agentconfig.ManagerTokenAudience}), token)
-		if err != nil {
-			return nil, fmt.Errorf("token review: %w", err)
-		}
-		if ok {
-			p := principalFromInfo(resp.User)
-			p.ManagerAudience = slices.Contains(resp.Audiences, agentconfig.ManagerTokenAudience)
-			return p, nil
-		}
+	return a.authenticateReviewed(ctx, token, a.token)
+}
+
+// AuthenticateManagerKubernetes validates only a Kubernetes-issued token for the
+// traffic-manager audience. Its independent cache never reuses ordinary client
+// authentication, which also accepts Kubernetes API-audience and x509-minted tokens.
+func (a *Authenticator) AuthenticateManagerKubernetes(ctx context.Context, token string) (*Principal, error) {
+	p, err := a.authenticateReviewed(ctx, token, a.managerToken)
+	if err == nil && !p.ManagerAudience {
+		return nil, ErrInvalidToken
 	}
-	// The token may be a user/client token, valid against the API server's own
-	// audience rather than the manager's. Review without an audience constraint.
-	resp, ok, err := a.reviewCounted(ctx, token)
+	return p, err
+}
+
+func (a *Authenticator) authenticateReviewed(ctx context.Context, token string, tokenCache authenticator.Token) (*Principal, error) {
+	resp, ok, err := a.reviewCounted(ctx, token, tokenCache)
 	if err != nil {
 		return nil, fmt.Errorf("token review: %w", err)
 	}
 	if !ok {
-		a.noManagerAudience.remove(hash)
 		a.metrics.InvalidTokens.Inc()
 		return nil, ErrInvalidToken
 	}
-	a.noManagerAudience.add(hash)
-	return principalFromInfo(resp.User), nil
-}
-
-// audienceMemo is a bounded set of token hashes; when full, it is dropped
-// wholesale, costing at most one extra audience-scoped review per token.
-type audienceMemo struct {
-	mu     sync.Mutex
-	hashes map[[sha256.Size]byte]struct{}
-}
-
-const audienceMemoCapacity = 4096
-
-func (m *audienceMemo) has(hash [sha256.Size]byte) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, ok := m.hashes[hash]
-	return ok
-}
-
-func (m *audienceMemo) add(hash [sha256.Size]byte) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.hashes) >= audienceMemoCapacity {
-		m.hashes = nil
-	}
-	if m.hashes == nil {
-		m.hashes = make(map[[sha256.Size]byte]struct{})
-	}
-	m.hashes[hash] = struct{}{}
-}
-
-func (m *audienceMemo) remove(hash [sha256.Size]byte) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.hashes, hash)
+	p := principalFromInfo(resp.User)
+	p.ManagerAudience = slices.Contains(resp.Audiences, agentconfig.ManagerTokenAudience)
+	return p, nil
 }
 
 // knownTokens is a bounded set of hashes of tokens that passed a review. An
@@ -228,9 +219,9 @@ func (k *knownTokens) remove(hash [sha256.Size]byte) {
 // reviewCounted authenticates the token, counting a cache hit when the call completed
 // without a new TokenReview. Concurrent calls can mask a hit, so the metric is a
 // proportional signal, not an exact count.
-func (a *Authenticator) reviewCounted(reviewCtx context.Context, token string) (*authenticator.Response, bool, error) {
+func (a *Authenticator) reviewCounted(reviewCtx context.Context, token string, tokenCache authenticator.Token) (*authenticator.Response, bool, error) {
 	before := a.reviewer.calls.Load()
-	resp, ok, err := a.token.AuthenticateToken(reviewCtx, token)
+	resp, ok, err := tokenCache.AuthenticateToken(reviewCtx, token)
 	if a.reviewer.calls.Load() == before {
 		a.metrics.CacheHits.Inc()
 	}
@@ -261,57 +252,89 @@ type tokenReviewer struct {
 	client kubernetes.Interface
 	// metrics is set by NewAuthenticator once its options have run; it is
 	// never nil.
-	metrics *Metrics
+	metrics       *Metrics
+	reviewMetrics *tokenReviewMetrics
 	// calls counts AuthenticateToken invocations -- i.e. cache misses.
 	calls atomic.Uint64
-	// limiter and sem, when set by WithReviewAdmission, bound the rate and
-	// concurrency of reviews.
-	limiter *rate.Limiter
-	sem     chan struct{}
-	// knownLimiter and knownSem bound reviews of tokens in known.
+	// The external listener holds a slot per review. The internal listener
+	// holds it for a credential's sequential audience checks.
+	limiter      *rate.Limiter
+	sem          chan struct{}
+	waiters      chan struct{} // non-nil for the internal listener
 	knownLimiter *rate.Limiter
 	knownSem     chan struct{}
+	knownWaiters chan struct{}
 	known        *knownTokens
-}
-
-// admit takes a review slot from the budget matching the token. The returned
-// function releases the slot.
-func (t *tokenReviewer) admit(hash [sha256.Size]byte) (func(), bool) {
-	limiter, sem := t.limiter, t.sem
-	if t.known.has(hash) {
-		limiter, sem = t.knownLimiter, t.knownSem
-	}
-	if !limiter.Allow() {
-		return nil, false
-	}
-	select {
-	case sem <- struct{}{}:
-		return func() { <-sem }, true
-	default:
-		return nil, false
-	}
+	maxWait      time.Duration
 }
 
 func (t *tokenReviewer) AuthenticateToken(ctx context.Context, token string) (*authenticator.Response, bool, error) {
+	return t.authenticate(ctx, token, false)
+}
+
+func (t *tokenReviewer) authenticateManager(ctx context.Context, token string) (*authenticator.Response, bool, error) {
+	return t.authenticate(ctx, token, true)
+}
+
+func (t *tokenReviewer) authenticate(ctx context.Context, token string, managerOnly bool) (*authenticator.Response, bool, error) {
 	t.calls.Add(1)
-	hash := sha256.Sum256([]byte(token))
-	if t.limiter != nil {
-		release, ok := t.admit(hash)
-		if !ok {
+	limiter, slots, waiters := t.limiter, t.sem, t.waiters
+	if t.known != nil && t.known.has(sha256.Sum256([]byte(token))) {
+		limiter, slots, waiters = t.knownLimiter, t.knownSem, t.knownWaiters
+	}
+	if waiters != nil {
+		if err := acquireInternalVerification(ctx, slots, waiters, t.maxWait); err != nil {
+			if errors.Is(err, errTooManyReviews) {
+				t.metrics.RateLimited.Inc()
+			}
+			return nil, false, err
+		}
+		// Keep this slot through the fallback so a new miss cannot crowd
+		// out a credential whose manager-audience check already ran.
+		defer func() { <-slots }()
+	}
+	resp, ok, err := t.review(ctx, token, []string{agentconfig.ManagerTokenAudience}, "manager", limiter, slots, waiters != nil)
+	if managerOnly || err != nil || ok {
+		return resp, ok, err
+	}
+	// API-audience client credentials share one cached decision with the manager-audience attempt.
+	auds, _ := authenticator.AudiencesFrom(ctx)
+	return t.review(ctx, token, auds, "api", limiter, slots, waiters != nil)
+}
+
+func (t *tokenReviewer) review(
+	ctx context.Context, token string, audiences []string, audienceLabel string,
+	limiter *rate.Limiter, slots chan struct{}, internal bool,
+) (*authenticator.Response, bool, error) {
+	if internal {
+		// Every HTTP review, including an audience fallback, pays for a
+		// rate token. Only active credential checks can wait here.
+		if err := limiter.Wait(ctx); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, false, ctxErr
+			}
 			t.metrics.RateLimited.Inc()
 			return nil, false, errTooManyReviews
 		}
-		defer release()
+	} else if limiter != nil {
+		if !limiter.Allow() {
+			t.metrics.RateLimited.Inc()
+			return nil, false, errTooManyReviews
+		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			t.metrics.RateLimited.Inc()
+			return nil, false, errTooManyReviews
+		}
 	}
-	auds, hasAuds := authenticator.AudiencesFrom(ctx)
 	review := &authenticationv1.TokenReview{
-		Spec: authenticationv1.TokenReviewSpec{Token: token},
+		Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: audiences},
 	}
-	if hasAuds {
-		review.Spec.Audiences = auds
-	}
+	start := time.Now()
 	result, err := t.client.AuthenticationV1().TokenReviews().Create(ctx, review, metav1.CreateOptions{})
-	if hasAuds {
+	if audienceLabel == "manager" {
 		t.metrics.FirstReviews.Inc()
 	} else {
 		t.metrics.FallbackReviews.Inc()
@@ -319,14 +342,23 @@ func (t *tokenReviewer) AuthenticateToken(ctx context.Context, token string) (*a
 	if err != nil {
 		t.metrics.APIFailures.Inc()
 	}
+	outcome := "error"
+	if err == nil {
+		outcome = "rejected"
+		if result.Status.Authenticated {
+			outcome = "authenticated"
+		}
+	}
+	t.reviewMetrics.observe(audienceLabel, outcome, time.Since(start))
 	if err != nil {
 		return nil, false, err
 	}
 	status := result.Status
+	hash := sha256.Sum256([]byte(token))
 	if !status.Authenticated {
 		// A review scoped to an audience can fail for a token that is valid
 		// for the API server's own audience.
-		if t.known != nil && !hasAuds {
+		if t.known != nil && audienceLabel == "api" {
 			t.known.remove(hash)
 		}
 		return nil, false, nil
@@ -348,4 +380,34 @@ func (t *tokenReviewer) AuthenticateToken(ctx context.Context, token string) (*a
 		Audiences: status.Audiences,
 	}
 	return resp, true, nil
+}
+
+// acquireInternalVerification bounds both active cache misses and the
+// backlog waiting to start. Each active miss sends at most one TokenReview
+// at a time, including when a second audience must be checked.
+func acquireInternalVerification(ctx context.Context, slots, waiters chan struct{}, maxWait time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case slots <- struct{}{}:
+		return nil
+	default:
+	}
+	select {
+	case waiters <- struct{}{}:
+		defer func() { <-waiters }()
+	default:
+		return errTooManyReviews
+	}
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+	select {
+	case slots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return errTooManyReviews
+	}
 }

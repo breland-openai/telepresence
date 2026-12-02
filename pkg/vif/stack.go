@@ -162,7 +162,11 @@ func forwardTCP(ctx context.Context, streamCreator tunnel.StreamCreator, fr *tcp
 	if err = ep.SetSockOptInt(tcpip.KeepaliveCountOption, keepAliveCount); err != nil {
 		return
 	}
-	dispatchToStream(ctx, newConnID(header.TCPProtocolNumber, id), gonet.NewTCPConn(&wq, ep), streamCreator)
+	if !dispatchToStream(ctx, newConnID(header.TCPProtocolNumber, id), gonet.NewTCPConn(&wq, ep), streamCreator) {
+		// Setup failed before forwarding any data. Reset the local socket so a
+		// retry can reuse the same addresses and ports without waiting for FIN.
+		ep.Abort()
+	}
 }
 
 func setTCPHandler(ctx context.Context, s *stack.Stack, streamCreator tunnel.StreamCreator) {
@@ -254,7 +258,15 @@ func dispatchToStream(ctx context.Context, id tunnel.ConnID, conn net.Conn, stre
 		clog.Errorf(ctx, "forward %s: %v", id, err)
 		return false
 	}
-	ep := tunnel.NewConnEndpoint(stream, conn, cancel, nil, nil)
+	ep := newConnEndpoint(ctx, stream, conn, cancel)
 	ep.Start(ctx)
 	return true
+}
+
+func newConnEndpoint(ctx context.Context, stream tunnel.Stream, conn net.Conn, cancel context.CancelFunc) tunnel.Endpoint {
+	if stream.Tag() == tunnel.DnsToTun {
+		ttl := tunnel.DNSConnTTL(client.GetConfig(ctx).DNS().LookupTimeout)
+		return tunnel.NewConnEndpointTTL(stream, conn, cancel, ttl, nil, nil)
+	}
+	return tunnel.NewConnEndpoint(stream, conn, cancel, nil, nil)
 }

@@ -122,6 +122,8 @@ type ReleaseFacts struct {
 	Version   string       `json:"version,omitempty"`
 	Namespace string       `json:"namespace,omitempty"`
 	Values    *helm.Values `json:"values,omitempty"` // operator-supplied values (release.Config)
+	// ChartAuthMode is the installed chart's default authentication mode.
+	ChartAuthMode string `json:"chartAuthMode,omitempty"`
 	// ValuesError records why Values is empty despite Installed being true:
 	// the release's stored config did not convert to helm.Values.
 	ValuesError string `json:"valuesError,omitempty"`
@@ -129,6 +131,13 @@ type ReleaseFacts struct {
 	// object exists in the manager namespace; empty when neither is
 	// readable.
 	Workload string `json:"workload,omitempty"`
+}
+
+func (r *ReleaseFacts) authEnforced() bool {
+	if r.Values.Security.Authentication.Mode != nil {
+		return r.Values.AuthEnforced()
+	}
+	return r.ChartAuthMode == helm.AuthModeEnforcing
 }
 
 // ReadableValues reports why a proposal cannot be computed: nil when no

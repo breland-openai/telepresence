@@ -28,6 +28,10 @@ RBAC.
   configuration of a namespace only where the caller's Kubernetes identity
   holds a Telepresence grant, and removes traffic-agents only for a caller
   that holds one.
+- **Routing observers are authorized separately.** An in-cluster routing
+  controller needs a verified bearer token and a dedicated namespace grant to
+  observe routing data for other clients' intercepts. Client and agent watches
+  require a session and remain limited to their own intercepts or workload.
 
 The net effect: a workload with mere network reachability to the
 traffic-manager can no longer intercept arbitrary namespaces or act on other
@@ -203,19 +207,19 @@ The traffic-manager's authentication posture is controlled by the Helm value
 
 | Mode | Behavior |
 |------|----------|
-| `disabled` | No token validation at all. |
-| `permissive` | Tokens are validated and used for authorization checks and session binding, but a call with a missing or invalid token is served as unauthenticated. Decisions are logged for audit. |
-| `enforcing` (default) | Calls without a valid bearer token are rejected (`Unauthenticated`), and an unauthorized intercept is rejected (`PermissionDenied`). |
+| `disabled` | No general token validation. The routing observer still requires a verified token and its separate grant. |
+| `permissive` (default) | Tokens are validated and used for authorization checks and session binding. Calls lacking or failing authentication are generally accepted and decisions are logged for audit. The routing observer still requires a verified token and its separate grant. |
+| `enforcing` | Calls without a valid bearer token are rejected (`Unauthenticated`), and an unauthorized intercept is rejected (`PermissionDenied`). |
 
 In every mode, a call whose token could not be checked because the
 traffic-manager's limit on token reviews was reached is refused with
 `ResourceExhausted`. A token the manager accepted earlier is checked under a
 separate allowance, so a flood of unknown tokens does not lock it out.
 
-The default is `enforcing`. Set another mode at install or upgrade time:
+The next6 chart defaults to `permissive`. To opt into `enforcing`, set the mode at install or upgrade time.
 
 ```console
-$ telepresence helm install --set security.authentication.mode=permissive
+$ telepresence helm install --set security.authentication.mode=enforcing
 ```
 
 or in a values file:
@@ -223,7 +227,7 @@ or in a values file:
 ```yaml
 security:
   authentication:
-    mode: permissive
+    mode: enforcing
 ```
 
 > [!NOTE]
@@ -242,12 +246,21 @@ reports `Unavailable` instead of rejecting the call as unauthenticated or
 unauthorized. An infrastructure outage can then be told apart from an actual
 denial.
 
+The internal `WatchInterceptRoutes` API requires a Kubernetes bearer token for
+the `traffic-manager` audience and the `watch interceptroutes.telepresence.io`
+grant in every explicitly requested namespace in all three modes. It rejects
+tokens intended only for the Kubernetes API and tokens minted by the external
+listener. It returns only routing fields and closes after five minutes so the
+controller reconnects with its current token and repeats authorization. The
+external listener does not serve this API. See [Routing observers](rbac.md#routing-observers)
+for the dedicated RBAC.
+
 ### Moving an existing installation to `enforcing`
 
-An installation that never set `security.authentication.mode` becomes
-`enforcing` on its next `telepresence helm upgrade` to 2.34.0 or later. An
-installation that set the mode explicitly, for example to `permissive`, keeps
-it. See [Upgrading](../install/manager.md#upgradingdowngrading-the-traffic-manager)
+The upstream chart defaults to `enforcing` as of 2.34.0. The next6 chart
+defaults to `permissive`. To move an installation to `enforcing` on next6,
+set `security.authentication.mode=enforcing` explicitly. See
+[Upgrading](../install/manager.md#upgradingdowngrading-the-traffic-manager)
 for how the command treats values.
 
 An `enforcing` traffic-manager refuses:

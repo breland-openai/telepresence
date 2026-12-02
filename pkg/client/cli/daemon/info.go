@@ -37,6 +37,7 @@ type RootInfo struct {
 
 type Info struct {
 	Name         string     `json:"name,omitempty"`
+	HostID       string     `json:"host_id,omitempty"`
 	KubeContext  string     `json:"kube_context,omitempty"`
 	Namespace    string     `json:"namespace,omitempty"`
 	DaemonPort   uint16     `json:"daemon_port,omitempty"`
@@ -156,6 +157,15 @@ func LoadUserDaemonToken(ctx context.Context, file string) (string, error) {
 // refused, the file is only checked to be a regular file). The content is replaced in place, so a concurrent reader
 // never sees a partial file.
 func (il *InfoLoader[T]) PublishPort(file string, port uint16) error {
+	return il.publishPort(file, port, "")
+}
+
+// PublishHostPort announces the listener only while the daemon still owns the launch reservation.
+func (il *InfoLoader[T]) PublishHostPort(file string, port uint16, hostID string) error {
+	return il.publishPort(file, port, hostID)
+}
+
+func (il *InfoLoader[T]) publishPort(file string, port uint16, hostID string) error {
 	path := filepath.Join(filelocation.AppUserCacheDir(il.ctx), il.dirName, file)
 	f, err := dos.OpenFile(dos.WithLockedFs(il.ctx), path, os.O_RDWR|noFollow, 0)
 	if err != nil {
@@ -179,6 +189,9 @@ func (il *InfoLoader[T]) PublishPort(file string, port uint16) error {
 	}
 	switch v := any(&info).(type) {
 	case *Info:
+		if hostID != "" && v.HostID != hostID {
+			return errHostOwnershipChanged
+		}
 		v.DaemonPort = port
 	case *RootInfo:
 		v.DaemonPort = port
@@ -308,17 +321,13 @@ func (il *InfoLoader[T]) DialDaemon(ctx context.Context, waitForConnect bool) (c
 	}
 
 	var daemonName string
-	var opts []grpc.DialOption
-	port := daemonPort(info)
 	if ii, ok := any(info).(*Info); ok {
 		daemonName = "user"
-		if ii.Token != "" {
-			opts = append(opts, grpcClient.WithToken(ii.Token))
-		}
+		conn, err = dialUserDaemon(ctx, ii)
 	} else {
 		daemonName = "root"
+		conn, err = dialDaemon(ctx, daemonName, daemonPort(info))
 	}
-	conn, err = dialDaemon(ctx, daemonName, port, opts...)
 	if errors.Is(err, context.DeadlineExceeded) && !waitForConnect {
 		// A race may occur where the daemon is shutting down. We found the info file, but the daemon has since stopped responding.
 		if daemonName == "user" {
@@ -328,6 +337,14 @@ func (il *InfoLoader[T]) DialDaemon(ctx context.Context, waitForConnect bool) (c
 		}
 	}
 	return conn, err
+}
+
+func dialUserDaemon(ctx context.Context, info *Info) (*grpc.ClientConn, error) {
+	var opts []grpc.DialOption
+	if info.Token != "" {
+		opts = append(opts, grpcClient.WithToken(info.Token))
+	}
+	return dialDaemon(ctx, "user", info.DaemonPort, opts...)
 }
 
 func dialDaemon(ctx context.Context, name string, port uint16, extra ...grpc.DialOption) (conn *grpc.ClientConn, err error) {
@@ -373,6 +390,10 @@ func (il *InfoLoader[T]) infoFiles() ([]fs.DirEntry, error) {
 }
 
 func (il *InfoLoader[T]) deleteIfStale(name string, fi fs.FileInfo) error {
+	if il.dirName == daemonsDirName && name == InfoFileName {
+		// Host ownership is checked against its listener before removal.
+		return nil
+	}
 	age := time.Since(fi.ModTime())
 	if age > maxNoSignOfLife {
 		name = filepath.Join(il.dirName, name)
@@ -434,7 +455,7 @@ func (il *InfoLoader[T]) LoadMatchingInfo(match *regexp.Regexp) (*T, error) {
 	}
 	switch len(infos) {
 	case 0:
-		if match == nil {
+		if match != nil {
 			err = fmt.Errorf("unable to find daemon info matching %s: %w", match, os.ErrNotExist)
 		} else {
 			err = fmt.Errorf("unable to find daemon info: %w", os.ErrNotExist)

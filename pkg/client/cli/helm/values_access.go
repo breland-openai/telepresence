@@ -8,11 +8,10 @@ const AuthModeEnforcing = "enforcing"
 const DefaultInjectorName = "agent-injector"
 
 // AuthEnforced reports whether values select enforcing mode for
-// security.authentication.mode. An unset mode is enforcing, as it is for the
-// chart and the traffic-manager.
+// security.authentication.mode. The default is permissive.
 func (v *Values) AuthEnforced() bool {
 	mode := v.Security.Authentication.Mode
-	return mode == nil || *mode == "" || *mode == AuthModeEnforcing
+	return mode != nil && *mode == AuthModeEnforcing
 }
 
 // InjectorName returns the agent-injector Service name the values select, the

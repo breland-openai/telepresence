@@ -151,10 +151,10 @@ func TestInject_DeleteReviewDoesNotInactivate(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, cw.IsInactive("known-uid"))
 
-	cw.(*configWatcher).inactivateTerminating(known, false)
+	cw.(*configWatcher).inactivateTerminating(ctx, known, false)
 	assert.False(t, cw.IsInactive("known-uid"), "a pod that isn't terminating stays active")
 	now := meta.Now()
 	known.DeletionTimestamp = &now
-	cw.(*configWatcher).inactivateTerminating(known, false)
+	cw.(*configWatcher).inactivateTerminating(ctx, known, false)
 	assert.True(t, cw.IsInactive("known-uid"))
 }

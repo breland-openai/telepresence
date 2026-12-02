@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -19,8 +20,10 @@ import (
 	"google.golang.org/grpc"
 
 	rpc "github.com/telepresenceio/telepresence/rpc/v2/manager"
+	"github.com/telepresenceio/telepresence/v2/pkg/client"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/agentpf"
 	"github.com/telepresenceio/telepresence/v2/pkg/tunnel"
+	"github.com/telepresenceio/telepresence/v2/pkg/types"
 	"github.com/telepresenceio/telepresence/v2/pkg/usg"
 )
 
@@ -675,4 +678,88 @@ func TestSession_QuicTLSConfig_NoSessionCacheNeverResumes(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = conn.CloseWithError(0, "") }()
 	require.False(t, conn.ConnectionState().TLS.DidResume)
+}
+
+func TestQuicStreamCreditTimeoutFallsBackForOneFlow(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*quicDialTimeout)
+	defer cancel()
+	ln, err := quic.ListenAddr("127.0.0.1:0", generateTestQuicTLSConfig(t), &quic.Config{MaxIncomingStreams: 1})
+	require.NoError(t, err)
+	defer ln.Close()
+	conn, err := quic.DialAddr(ctx, ln.Addr().String(), clientQuicTLSConfig(), nil)
+	require.NoError(t, err)
+	defer func() { _ = conn.CloseWithError(0, "") }()
+	// Keep the only stream open. The next flow must not wait for it forever.
+	held, err := conn.OpenStreamSync(ctx)
+	require.NoError(t, err)
+	fallback := &fakeTunnelProvider{name: "grpc"}
+	p := newQuicFallbackProvider(ctx, tunnel.NewQuicProvider(conn), func() tunnel.Provider { return fallback }, conn, nil)
+	_, err = p.Tunnel(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, fallback.calls)
+	require.False(t, p.dead.Load())
+	_, err = held.Write([]byte("still open"))
+	require.NoError(t, err)
+}
+
+// Leave the listener's StreamOK pending. The timeout must free this setup
+// without tearing down the connection or consuming a third connection later.
+func TestQuicStalledSetupRequiresStreamOKBeforeReuse(t *testing.T) {
+	cfg := client.GetDefaultConfig()
+	cfg.Timeouts().PrivateEndpointDial = 150 * time.Millisecond
+	cfg.Timeouts().PrivateRoundtripLatency = 10 * time.Millisecond
+	ctx, cancel := context.WithTimeout(client.WithConfig(t.Context(), cfg), 15*time.Second)
+	defer cancel()
+	ln, err := quic.ListenAddr("127.0.0.1:0", generateTestQuicTLSConfig(t), nil)
+	require.NoError(t, err)
+	defer ln.Close()
+	var peers []*quic.Conn
+	dial := func(ctx context.Context) (*quic.Conn, string, error) {
+		c, err := quic.DialAddr(ctx, ln.Addr().String(), clientQuicTLSConfig(), nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.CloseWithError(0, "done") })
+		peer, err := ln.Accept(ctx)
+		require.NoError(t, err)
+		peers = append(peers, peer)
+		return c, ln.Addr().String(), nil
+	}
+	s := &session{session: &rpc.SessionInfo{SessionId: "test"}, quicReprobeTrigger: make(chan struct{}, 1)}
+	require.True(t, s.attemptReprobe(ctx, dial))
+	first := s.quicConn.Load()
+	id := tunnel.NewConnID(types.ProtoTCP, netip.MustParseAddrPort("127.0.0.1:1000"), netip.MustParseAddrPort("127.0.0.1:8080"))
+	stall := func() {
+		flow, stop := context.WithCancel(ctx)
+		defer stop()
+		var marked bool
+		_, err := s.openTunnelStream(flow, s.managerTunnelProvider(), id, false, &marked)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		select {
+		case <-s.quicReprobeTrigger:
+		default:
+			t.Fatal("timeout did not trigger a new connection")
+		}
+	}
+	stall()
+	require.True(t, s.attemptReprobe(ctx, dial))
+	require.NotSame(t, first, s.quicConn.Load())
+	require.NoError(t, first.Context().Err())
+	stall()
+	require.False(t, s.attemptReprobe(ctx, dial), "neither connection can return StreamOK")
+	require.True(t, s.quicTunnelProvider.Load().dead.Load(), "new traffic must stay on gRPC")
+	// Reply on the first connection only. Skip the already reset attempts.
+	go func() {
+		for {
+			qs, err := peers[0].AcceptStream(ctx)
+			if err != nil {
+				return
+			}
+			if _, err = tunnel.NewServerStream(ctx, tunnel.ClientToManager, tunnel.NewQuicServerStream(peers[0], qs)); err == nil {
+				_ = qs.Close()
+				return
+			}
+		}
+	}()
+	require.True(t, s.attemptReprobe(ctx, dial))
+	require.Same(t, first, s.quicConn.Load())
+	require.Len(t, peers, 2)
 }

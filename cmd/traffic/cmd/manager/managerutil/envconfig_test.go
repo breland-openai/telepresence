@@ -61,16 +61,20 @@ func TestEnvconfig(t *testing.T) {
 		PodCidrStrategy:              "auto",
 		PodIp:                        netip.AddrFrom4([4]byte{203, 0, 113, 18}),
 		ServerPort:                   8081,
+		KubeAPIQPS:                   50,
+		KubeAPIBurst:                 100,
 		EnabledWorkloadKinds:         []k8sapi.Kind{k8sapi.DeploymentKind, k8sapi.StatefulSetKind, k8sapi.ReplicaSetKind, k8sapi.RolloutKind},
 		MaxNamespaceSpecificWatchers: 10,
 		AgentInitContainerEnabled:    true,
 		InterceptAllowGlobal:         true,
 		AgentWatchRetryInterval:      10 * time.Second,
+		AgentPreStopDrainTimeout:     2 * time.Minute,
 		AgentConsumptionMetrics:      true,
 		UsageReportingEnabled:        true,
 		MutatorWebhookPort:           8443,
 		TunnelQuicAgentPort:          7787,
-		AuthenticationMode:           auth.ModeEnforcing,
+		AuthenticationMode:           auth.ModePermissive,
+		InternalTokenReview:          auth.DefaultInternalReviewLimits(),
 		AuthorizationRequiredGrant:   authz.GrantAny,
 		LogStreamChunkSize:           resource.MustParse("64Ki"),
 		LogStreamPodConcurrency:      4,
@@ -92,6 +96,24 @@ func TestEnvconfig(t *testing.T) {
 			},
 			Output: func(e *managerutil.Env) {
 				e.AgentRegistry = "ghcr.io/telepresenceio"
+			},
+		},
+		"token reviews": {
+			Input: map[string]string{
+				"KUBE_API_QPS":                "100.5",
+				"KUBE_API_BURST":              "200",
+				"TOKEN_REVIEW_QPS":            "75.5",
+				"TOKEN_REVIEW_BURST":          "125",
+				"TOKEN_REVIEW_MAX_CONCURRENT": "80",
+				"TOKEN_REVIEW_MAX_WAITING":    "120",
+				"TOKEN_REVIEW_MAX_WAIT":       "750ms",
+			},
+			Output: func(e *managerutil.Env) {
+				e.KubeAPIQPS = 100.5
+				e.KubeAPIBurst = 200
+				e.InternalTokenReview = auth.InternalReviewLimits{
+					QPS: 75.5, Burst: 125, MaxConcurrent: 80, MaxWaiting: 120, MaxWait: 750 * time.Millisecond,
+				}
 			},
 		},
 		"complex": {
@@ -174,6 +196,22 @@ func TestEnvconfig(t *testing.T) {
 					RunAsUser:  func(i int64) *int64 { return &i }(1000),
 					RunAsGroup: func(i int64) *int64 { return &i }(2000),
 				}
+			},
+		},
+		"agent-pre-stop-drain-timeout": {
+			Input: map[string]string{
+				"AGENT_PRE_STOP_DRAIN_TIMEOUT": "45s",
+			},
+			Output: func(e *managerutil.Env) {
+				e.AgentPreStopDrainTimeout = 45 * time.Second
+			},
+		},
+		"agent-pre-stop-drain-disabled": {
+			Input: map[string]string{
+				"AGENT_PRE_STOP_DRAIN_TIMEOUT": "0s",
+			},
+			Output: func(e *managerutil.Env) {
+				e.AgentPreStopDrainTimeout = 0
 			},
 		},
 		"allow-global-intercepts-true": {
@@ -261,6 +299,22 @@ func TestEnvconfig(t *testing.T) {
 	}
 }
 
+func TestEnvconfigPreStopDrainTimeout(t *testing.T) {
+	env := map[string]string{
+		"REGISTRY":    "ghcr.io/telepresenceio",
+		"LOG_LEVEL":   "info",
+		"SERVER_PORT": "8081",
+	}
+
+	ctx, err := managerutil.LoadEnv(context.Background(), env)
+	require.NoError(t, err)
+	assert.Equal(t, 2*time.Minute, managerutil.GetEnv(ctx).AgentPreStopDrainTimeout)
+
+	env["AGENT_PRE_STOP_DRAIN_TIMEOUT"] = "-1s"
+	_, err = managerutil.LoadEnv(context.Background(), env)
+	require.ErrorContains(t, err, "AGENT_PRE_STOP_DRAIN_TIMEOUT must not be negative")
+}
+
 func TestEnvconfigAgentArrivalTimeoutDefault(t *testing.T) {
 	// AGENT_ARRIVAL_TIMEOUT must default to a positive value so that a
 	// traffic-manager installed without the chart supplying it (e.g. an
@@ -319,5 +373,45 @@ func TestEnvHostNetwork(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, tt.env.HostNetwork())
 		})
+	}
+}
+
+func TestInvalidInternalTokenReviewLimits(t *testing.T) {
+	for key, value := range map[string]string{
+		"TOKEN_REVIEW_QPS":            "+Inf",
+		"TOKEN_REVIEW_BURST":          "0",
+		"TOKEN_REVIEW_MAX_CONCURRENT": "-1",
+		"TOKEN_REVIEW_MAX_WAITING":    "0",
+		"TOKEN_REVIEW_MAX_WAIT":       "-1s",
+	} {
+		t.Run(key, func(t *testing.T) {
+			_, err := managerutil.LoadEnv(t.Context(), map[string]string{
+				"REGISTRY":    "ghcr.io/telepresenceio",
+				"LOG_LEVEL":   "info",
+				"SERVER_PORT": "8081",
+				key:           value,
+			})
+			require.ErrorContains(t, err, key)
+		})
+	}
+}
+
+func TestInvalidKubeAPILimits(t *testing.T) {
+	for key, values := range map[string][]string{
+		"KUBE_API_QPS":   {"", "0", "-1", "NaN", "+Inf", "1e100", "100 QPS"},
+		"KUBE_API_BURST": {"", "0", "-1", "1.5", "100000000000000000000"},
+	} {
+		for _, value := range values {
+			t.Run(key+"="+value, func(t *testing.T) {
+				ctx, err := managerutil.LoadEnv(t.Context(), map[string]string{
+					"REGISTRY":    "ghcr.io/telepresenceio",
+					"LOG_LEVEL":   "info",
+					"SERVER_PORT": "8081",
+					key:           value,
+				})
+				require.Error(t, err)
+				require.Equal(t, t.Context(), ctx)
+			})
+		}
 	}
 }

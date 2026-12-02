@@ -86,8 +86,8 @@ security:
     #              rejected for lacking or failing authentication.
     #  enforcing   calls without a valid token are rejected.
     #
-    # Default: enforcing
-    mode: enforcing
+    # Default: permissive
+    mode: permissive
 
     # x509 configures client-certificate authentication: an additional,
     # opt-in mechanism for identifying clients whose kubeconfig credentials
@@ -290,6 +290,8 @@ agentInjector:
 agent:
   port: 9900
   enableH2cProbing: true
+  # Keep injected traffic-agents serving during pod termination. Set to 0s to disable.
+  preStopDrainTimeout: 2m
   mountPolicies:
     "/tmp": Local
   image:

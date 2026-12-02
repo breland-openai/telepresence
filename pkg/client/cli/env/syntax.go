@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -79,11 +80,24 @@ func (e Syntax) writeFile(fileName string, env map[string]string) error {
 	if fileName == "-" {
 		return e.write(os.Stdout, env)
 	}
-	file, err := os.Create(fileName)
+
+	dir, _ := filepath.Split(fileName)
+	if dir == "" {
+		dir = "."
+	}
+	file, err := os.CreateTemp(dir, ".telepresence-env-*")
 	if err != nil {
 		return errcat.NoDaemonLogs.Errorf(err, "failed to create environment file %q", fileName)
 	}
-	return e.WriteToFileAndClose(file, env)
+	defer os.Remove(file.Name())
+
+	if err = e.WriteToFileAndClose(file, env); err != nil {
+		return err
+	}
+	if err = os.Rename(file.Name(), fileName); err != nil {
+		return errcat.NoDaemonLogs.Errorf(err, "failed to publish environment file %q", fileName)
+	}
+	return nil
 }
 
 //goland:noinspection GoMixedReceiverTypes
@@ -137,7 +151,7 @@ func (e Syntax) WriteEntry(k, v string) (r string, err error) {
 	case SyntaxDocker:
 		// Docker does not accept multi-line environments
 		if strings.IndexByte(v, '\n') >= 0 {
-			return "", fmt.Errorf("docker run/build does not support multi-line environment values: key: %s, value %s", k, v)
+			return "", fmt.Errorf("docker run/build does not support multi-line environment values: key: %s", k)
 		}
 		r = fmt.Sprintf("%s=%s", k, v)
 	case SyntaxCompose:
@@ -156,7 +170,7 @@ func (e Syntax) WriteEntry(k, v string) (r string, err error) {
 		r = fmt.Sprintf("[Environment]::SetEnvironmentVariable(%s, %s, 'User')", quotePS(k), quotePS(v))
 	case SyntaxCmd:
 		if strings.IndexByte(v, '\n') >= 0 {
-			return "", fmt.Errorf("cmd does not support multi-line environment values: key: %s, value %s", k, v)
+			return "", fmt.Errorf("cmd does not support multi-line environment values: key: %s", k)
 		}
 		r = fmt.Sprintf("set %s=%s", k, v)
 	case SyntaxJSON:

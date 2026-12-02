@@ -35,6 +35,11 @@ const (
 	slowDialResponse = 2 * time.Second
 )
 
+// DNSConnTTL keeps DNS forwarding endpoints alive throughout a lookup.
+func DNSConnTTL(lookupTimeout time.Duration) time.Duration {
+	return lookupTimeout + time.Second
+}
+
 // Limit selected-intercept dial responders so bursty workloads cannot create
 // unbounded goroutines and gRPC tunnels in the client daemon.
 const (
@@ -74,7 +79,6 @@ type halfCloser interface {
 // streamReader is implemented by the dialer and udpListener so that they can share the
 // readLoop function.
 type streamReader interface {
-	Idle() <-chan time.Time
 	ResetIdle() bool
 	Stop(context.Context)
 	getStream() Stream
@@ -87,6 +91,9 @@ type dialer struct {
 	TimedHandler
 	stream    Stream
 	cancel    context.CancelFunc
+	stopped   context.Context
+	stop      context.CancelFunc
+	stopOnce  sync.Once
 	conn      net.Conn
 	connected int32
 	done      chan struct{}
@@ -133,10 +140,13 @@ func NewConnEndpointTTL(
 	if conn != nil {
 		state = connecting
 	}
+	stopped, stop := context.WithCancel(context.Background())
 	return &dialer{
 		TimedHandler: NewTimedHandler(stream.ID(), ttl, nil),
 		stream:       stream,
-		cancel:       cancel,
+		cancel:       sync.OnceFunc(cancel),
+		stopped:      stopped,
+		stop:         stop,
 		conn:         conn,
 		connected:    state,
 		done:         make(chan struct{}),
@@ -146,13 +156,23 @@ func NewConnEndpointTTL(
 	}
 }
 
-func (h *dialer) Start(ctx context.Context) {
-	sr := GetSyntheticIPResolver(ctx)
+func (h *dialer) Start(parent context.Context) {
+	sr := GetSyntheticIPResolver(parent)
 	go func() {
 		defer close(h.done)
+		defer h.cancel()
+		defer h.stop()
+
+		ctx, cancel := context.WithCancel(parent)
+		defer cancel()
+		detachStop := context.AfterFunc(h.stopped, cancel)
+		defer detachStop()
+		detachParent := context.AfterFunc(parent, func() { h.Stop(parent) })
+		defer detachParent()
 
 		id := h.stream.ID()
 		tag := h.stream.Tag()
+		dialed := h.conn == nil
 
 		switch h.connected {
 		case notConnected:
@@ -206,12 +226,6 @@ func (h *dialer) Start(ctx context.Context) {
 				h.connected = notConnected
 				return
 			}
-			if err = h.stream.Send(ctx, NewMessage(DialOK, nil)); err != nil {
-				_ = conn.Close()
-				clog.Errorf(ctx, "!> %s %s, failed to send DialOK: %v", tag, id, err)
-				return
-			}
-			clog.Debugf(ctx, "<- %s %s, dial answered", tag, id)
 			h.conn = conn
 
 		case connecting:
@@ -220,8 +234,33 @@ func (h *dialer) Start(ctx context.Context) {
 			return
 		}
 
-		// Set up the idle timer to close and release this endpoint when it's been idle for a while.
+		// Close the socket when the tunnel finishes, including when cancellation
+		// needs to interrupt a blocked socket read or write before the loops exit.
+		closeConn := sync.OnceFunc(func() { _ = h.conn.Close() })
+		detachClose := context.AfterFunc(ctx, closeConn)
+		defer detachClose()
+		defer closeConn()
+
 		h.TimedHandler.Start(ctx)
+		defer h.idleTimer.Stop()
+		go func() {
+			// Keep the timer active after either direction half-closes and
+			// while both directions are blocked on I/O.
+			select {
+			case <-ctx.Done():
+			case <-h.Idle():
+				h.Stop(ctx)
+			}
+		}()
+
+		if dialed {
+			if err := h.stream.Send(ctx, NewMessage(DialOK, nil)); err != nil {
+				clog.Errorf(ctx, "!> %s %s, failed to send DialOK: %v", tag, id, err)
+				h.Stop(ctx)
+				return
+			}
+			clog.Debugf(ctx, "<- %s %s, dial answered", tag, id)
+		}
 		h.connected = connected
 
 		wg := sync.WaitGroup{}
@@ -229,7 +268,6 @@ func (h *dialer) Start(ctx context.Context) {
 		go h.connToStreamLoop(ctx, &wg)
 		go h.streamToConnLoop(ctx, &wg)
 		wg.Wait()
-		h.Stop(ctx)
 	}()
 }
 
@@ -237,11 +275,15 @@ func (h *dialer) Done() <-chan struct{} {
 	return h.done
 }
 
-// Stop will close the underlying TCP/UDP connection.
-func (h *dialer) Stop(ctx context.Context) {
-	h.startDisconnect(ctx, "explicit close", true)
-	h.startDisconnect(ctx, "explicit close", false)
-	h.cancel()
+// Stop cancels the tunnel and releases its socket.
+func (h *dialer) Stop(_ context.Context) {
+	h.stopOnce.Do(func() {
+		h.stop()
+		if s, ok := h.stream.(interface{ abort() }); ok {
+			s.abort()
+		}
+		h.cancel()
+	})
 }
 
 func (h *dialer) startDisconnect(ctx context.Context, reason string, isReader bool) {
@@ -305,7 +347,7 @@ func (h *dialer) connToStreamLoop(ctx context.Context, wg *sync.WaitGroup) {
 	}()
 
 	wg.Add(1)
-	WriteLoop(ctx, h.stream, outgoing, wg, h.egressBytesProbe)
+	writeLoop(ctx, h.stream, outgoing, wg, h.egressBytesProbe, func() { h.Stop(ctx) })
 
 	buf := make([]byte, 0x80000)
 	clog.Tracef(ctx, "-> %s %s conn-to-stream loop started", tag, id)
@@ -364,7 +406,7 @@ func (h *dialer) streamToConnLoop(ctx context.Context, wg *sync.WaitGroup) {
 	defer func() {
 		wg.Done()
 	}()
-	readLoop(ctx, h.stream.Tag(), h, h.ingressBytesProbe)
+	readLoop(ctx, h.stream.Tag(), h, nil, h.ingressBytesProbe)
 }
 
 func handleControl(ctx context.Context, h streamReader, cm Message) {
@@ -386,23 +428,39 @@ func handleControl(ctx context.Context, h streamReader, cm Message) {
 	}
 }
 
-func readLoop(ctx context.Context, tag Tag, h streamReader, trafficProbe *CounterProbe) {
+func clientTCPReceiver(s Stream) RecvCloser {
+	cs, ok := s.(*clientStream)
+	if !ok || s.ID().Protocol() != types.ProtoTCP {
+		return nil
+	}
+	rc, _ := cs.grpcStream.(RecvCloser)
+	return rc
+}
+
+func readLoop(ctx context.Context, tag Tag, h streamReader, idle <-chan time.Time, trafficProbe *CounterProbe) {
+	var draining RecvCloser
 	var endReason string
 	endLevel := clog.LevelTrace
 	id := h.getStream().ID()
 	defer func() {
+		if draining != nil {
+			draining.CloseRecv()
+		}
 		h.startDisconnect(ctx, endReason, true)
 		clog.Logf(ctx, endLevel, "<- %s %s stream-to-conn loop ended because %s", tag, id, endReason)
 	}()
 
-	incoming, errCh := ReadLoop(ctx, h.getStream(), trafficProbe)
+	// Unblock a reader waiting to enqueue a message when its consumer exits.
+	readCtx, cancelRead := context.WithCancel(ctx)
+	defer cancelRead()
+	incoming, errCh := ReadLoop(readCtx, h.getStream(), trafficProbe)
 	clog.Tracef(ctx, "<- %s %s stream-to-conn loop started", tag, id)
 	for {
 		select {
 		case <-ctx.Done():
 			endReason = ctx.Err().Error()
 			return
-		case <-h.Idle():
+		case <-idle:
 			endReason = "it was idle for too long"
 			return
 		case err, ok := <-errCh:
@@ -414,6 +472,10 @@ func readLoop(ctx context.Context, tag Tag, h streamReader, trafficProbe *Counte
 				// h.incoming was closed by the reader and is now drained.
 				endReason = "there was no more input"
 				return
+			}
+			// Discarded response bytes must not extend the idle timeout.
+			if draining != nil && (dg.Code() == Normal || dg.Code() == KeepAlive) {
+				continue
 			}
 			if !h.ResetIdle() {
 				endReason = "it was idle for too long"
@@ -429,8 +491,16 @@ func readLoop(ctx context.Context, tag Tag, h streamReader, trafficProbe *Counte
 				wn, err := h.reply(payload[n:])
 				if err != nil {
 					endReason = fmt.Sprintf("a write error occurred: %v", err)
-					endLevel = slog.LevelError
-					return
+					draining = clientTCPReceiver(h.getStream())
+					if draining == nil {
+						endLevel = slog.LevelError
+						return
+					}
+					// Keep consuming the response to free connection-wide QUIC credit.
+					// STOP_SENDING here can abort an upload still queued at the manager.
+					clog.Errorf(ctx, "<- %s %s draining response after %s", tag, id, endReason)
+					h.startDisconnect(ctx, endReason, true)
+					break
 				}
 				clog.Tracef(ctx, "<- %s %s, len %d", tag, id, wn)
 				n += wn
@@ -617,6 +687,12 @@ func dialRespond(ctx context.Context, tag Tag, tunnelProvider Provider, dr *rpc.
 	id := ConnID(dr.ConnId)
 	ctx, cancel := context.WithCancel(ctx)
 	respondStart := time.Now()
+	var slowLogged atomic.Bool
+	slowTimer := time.AfterFunc(slowDialResponse, func() {
+		slowLogged.Store(true)
+		clog.Warnf(ctx, "!! %s %s, dial response still active after %s for session %s", tag, id, time.Since(respondStart).Round(time.Millisecond), sessionID)
+	})
+	defer slowTimer.Stop()
 
 	tunnelStart := time.Now()
 	mt, err := tunnelProvider.Tunnel(ctx)

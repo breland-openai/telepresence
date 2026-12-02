@@ -205,17 +205,18 @@ func TestExternalEndpointOmitsInterceptPortForward(t *testing.T) {
 // TestExternalEndpointRequiresEnforcing asserts that externalEndpoint.enabled
 // fails the render under any auth mode other than enforcing.
 func TestExternalEndpointRequiresEnforcing(t *testing.T) {
-	for _, mode := range []string{"permissive", "disabled"} {
+	for _, mode := range []string{"unset", "permissive", "disabled"} {
 		t.Run(mode, func(t *testing.T) {
-			err := renderErr(t, map[string]any{
-				"security": map[string]any{
-					"authentication": map[string]any{"mode": mode},
-				},
+			values := map[string]any{
 				"externalEndpoint": map[string]any{
 					"enabled": true,
 					"tls":     map[string]any{"secretName": "rtest-external-tls"},
 				},
-			})
+			}
+			if mode != "unset" {
+				values["security"] = map[string]any{"authentication": map[string]any{"mode": mode}}
+			}
+			err := renderErr(t, values)
 			if err == nil {
 				t.Fatalf("expected render to fail under security.authentication.mode=%s", mode)
 			}

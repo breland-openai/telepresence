@@ -62,8 +62,8 @@ Steps 3 and 4 move enforcement from the API server to the traffic-manager,
 which only means something when the manager rejects callers it cannot
 authenticate. Under `permissive` mode an unauthenticated caller
 is still admitted (and logged), so the required grant below
-would have nothing to bite on. `enforcing` is the default from 2.34.0, so an
-installation that never set the mode already has it. [Authentication and
+would have nothing to bite on. Set `security.authentication.mode=enforcing`
+explicitly with the next6 chart. [Authentication and
 authorization](../reference/authentication.md) covers what enforcing mode
 requires — most notably that every client's kubeconfig can produce a bearer
 token or a verifiable client certificate.

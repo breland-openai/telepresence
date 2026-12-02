@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/release"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 
@@ -49,8 +50,12 @@ func (p *Prober) probeRelease(ctx context.Context) ReleaseFacts {
 			facts.Values = vals
 		}
 	}
-	if rel.Chart != nil && rel.Chart.Metadata != nil {
-		facts.Version = strings.TrimPrefix(rel.Chart.Metadata.Version, "v")
+	if rel.Chart != nil {
+		if rel.Chart.Metadata != nil {
+			facts.Version = strings.TrimPrefix(rel.Chart.Metadata.Version, "v")
+		}
+		mode, _ := chartutil.Values(rel.Chart.Values).PathValue("security.authentication.mode")
+		facts.ChartAuthMode, _ = mode.(string)
 	}
 	return facts
 }

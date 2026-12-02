@@ -3,8 +3,11 @@ package managerutil
 import (
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"log/slog"
+	"math"
 	"net/netip"
+	"os"
 	"reflect"
 	"strings"
 	"time"
@@ -40,6 +43,8 @@ type Env struct {
 	ServerPort                uint16 `required:"true"`
 	PrometheusPort            uint16
 	PrometheusDropClientLabel bool
+	KubeAPIQPS                float32 `env:"KUBE_API_QPS"`
+	KubeAPIBurst              int     `env:"KUBE_API_BURST"`
 	// MutatorWebhookPort is the port the webhook server (or, for a
 	// node-agent-only install with the injector disabled, the plain-HTTP
 	// /uninstall-only server) listens on. The chart only sets
@@ -54,6 +59,7 @@ type Env struct {
 	UninstallHookServiceAccount  string
 	AgentRestApiPort             uint16
 	AgentArrivalTimeout          time.Duration `default:"30s"`
+	CachedPodChecks              bool          `env:"CACHED_POD_CHECKS"`
 	MaxNamespaceSpecificWatchers int           `default:"10"`
 
 	GrpcMaxReceiveSize resource.Quantity
@@ -85,6 +91,7 @@ type Env struct {
 	AgentInitContainerEnabled  bool `default:"true"`
 	AgentMaxIdleTime           time.Duration
 	AgentWatchRetryInterval    time.Duration `default:"10s"`
+	AgentPreStopDrainTimeout   time.Duration `default:"2m"`
 
 	// GoCoverDir is the manager's own GOCOVERDIR, propagated into generated agent containers.
 	GoCoverDir string `env:"GOCOVERDIR"`
@@ -191,7 +198,9 @@ type Env struct {
 
 	// AuthenticationMode controls how the traffic-manager treats caller
 	// authentication (disabled, permissive, or enforcing).
-	AuthenticationMode auth.Mode `default:"enforcing"`
+	AuthenticationMode auth.Mode `default:"permissive"`
+
+	InternalTokenReview auth.InternalReviewLimits `envPrefix:"TOKEN_REVIEW_"`
 
 	// AuthorizationRequiredGrant is the grant a client must hold to be
 	// authorized to connect and to attach to a workload: pods/portforward
@@ -294,8 +303,25 @@ func (e *Env) QualifiedAgentImage() string {
 
 type envKey struct{}
 
+const (
+	defaultKubeAPIQPS   = 50
+	defaultKubeAPIBurst = 100
+)
+
 func LoadEnv(ctx context.Context, envMap map[string]string) (context.Context, error) {
-	envStruct := new(Env)
+	if envMap == nil {
+		envMap = env.ToMap(os.Environ())
+	}
+	for _, name := range []string{"KUBE_API_QPS", "KUBE_API_BURST"} {
+		if value, present := envMap[name]; present && value == "" {
+			return ctx, fmt.Errorf("%s must not be empty", name)
+		}
+	}
+	envStruct := &Env{
+		KubeAPIQPS:          defaultKubeAPIQPS,
+		KubeAPIBurst:        defaultKubeAPIBurst,
+		InternalTokenReview: auth.DefaultInternalReviewLimits(),
+	}
 	err := env.ParseWithOptions(envStruct, env.Options{
 		Environment:           envMap,
 		DefaultValueTagName:   "default",
@@ -346,7 +372,47 @@ func LoadEnv(ctx context.Context, envMap map[string]string) (context.Context, er
 	if err != nil {
 		return ctx, err
 	}
+	if envStruct.AgentPreStopDrainTimeout < 0 {
+		return ctx, fmt.Errorf("AGENT_PRE_STOP_DRAIN_TIMEOUT must not be negative: %s", envStruct.AgentPreStopDrainTimeout)
+	}
+	limits := envStruct.InternalTokenReview
+	for _, field := range []struct {
+		name  string
+		valid bool
+	}{
+		{"KUBE_API_QPS", envStruct.KubeAPIQPS > 0 && !math.IsInf(float64(envStruct.KubeAPIQPS), 0)},
+		{"KUBE_API_BURST", envStruct.KubeAPIBurst > 0},
+		{"TOKEN_REVIEW_QPS", limits.QPS > 0 && !math.IsInf(float64(limits.QPS), 0)},
+		{"TOKEN_REVIEW_BURST", limits.Burst > 0},
+		{"TOKEN_REVIEW_MAX_CONCURRENT", limits.MaxConcurrent > 0},
+		{"TOKEN_REVIEW_MAX_WAITING", limits.MaxWaiting > 0},
+		{"TOKEN_REVIEW_MAX_WAIT", limits.MaxWait > 0},
+	} {
+		if !field.valid {
+			return ctx, fmt.Errorf("%s must be finite and greater than zero", field.name)
+		}
+	}
 	return WithEnv(ctx, envStruct), nil
+}
+
+// KubeAPILimits supplies defaults for a programmatically constructed Env.
+func (e *Env) KubeAPILimits() (float32, int) {
+	qps, burst := e.KubeAPIQPS, e.KubeAPIBurst
+	if qps == 0 {
+		qps = defaultKubeAPIQPS
+	}
+	if burst == 0 {
+		burst = defaultKubeAPIBurst
+	}
+	return qps, burst
+}
+
+// InternalTokenReviewLimits also supplies defaults for a programmatically constructed Env.
+func (e *Env) InternalTokenReviewLimits() auth.InternalReviewLimits {
+	if e.InternalTokenReview == (auth.InternalReviewLimits{}) {
+		return auth.DefaultInternalReviewLimits()
+	}
+	return e.InternalTokenReview
 }
 
 func WithEnv(ctx context.Context, env *Env) context.Context {

@@ -391,7 +391,7 @@ type agentidSuite interface {
 func agentidInstallFileShareAgent(s agentidSuite, wl *rt.Workload) (container, path string) {
 	t := s.T()
 	conn := s.Connect()
-	a := conn.Intercept(t, wl, cli.MountFalse())
+	a := conn.Intercept(t, wl, cli.MountFalse(), cli.ShowEnv())
 	remotePaths := strings.Split(a.Intercept.Environment[agentconfig.EnvInterceptMounts], ":")
 	container = a.Intercept.Environment[agentconfig.EnvInterceptContainer]
 	a.Detach(t)

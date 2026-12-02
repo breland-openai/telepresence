@@ -36,6 +36,7 @@ To enable Prometheus metrics for your traffic manager, follow these steps:
 
    | **Name**                    | **Type** | **Description**                                                               | **Labels**                               |
    |-----------------------------|----------|-------------------------------------------------------------------------------|------------------------------------------|
+   | `telepresence_sidecar_pod_checks_total` | Counter | Workload sidecar verification decisions. | `path` (`hit`, `fallback`, `disabled`) |
    | `telepresence_agent_count`               | Gauge    | Number of connected traffic agents.                                           |                                          |
    | `telepresence_client_count`              | Gauge    | Number of connected clients.                                                  |                                          |
    | `telepresence_active_intercept_count`    | Gauge    | Number of active intercepts.                                                  |                                          |
@@ -55,8 +56,27 @@ To enable Prometheus metrics for your traffic manager, follow these steps:
    | `telepresence_auth_first_reviews`        | Counter  | Manager-audience `TokenReview` calls made.                                    | `listener`                               |
    | `telepresence_auth_fallback_reviews`     | Counter  | No-audience fallback `TokenReview` calls made.                                 | `listener`                               |
    | `telepresence_auth_rate_limited`         | Counter  | `TokenReview` attempts rejected by review admission; cached tokens never enter admission. | `listener`             |
-   | `telepresence_auth_invalid_tokens`       | Counter  | Bearer tokens the API server rejected.                                         | `listener`                               |
+   | `telepresence_auth_invalid_tokens`       | Counter  | Authentication attempts rejected as invalid, including cached decisions.        | `listener`                               |
    | `telepresence_auth_api_failures`         | Counter  | `TokenReview` calls that failed for infrastructure reasons.                    | `listener`                               |
+
+   Set the internal listener's TokenReview limits on the Traffic Manager using
+   Helm's `extraEnv`. The manager reads these settings at startup.
+
+   | Environment variable          | Default | Controls |
+   |--------------------------------|---------|----------|
+   | `TOKEN_REVIEW_QPS`             | `100`   | TokenReviews per second, including fallback audience checks. |
+   | `TOKEN_REVIEW_BURST`           | `200`   | TokenReview burst capacity. |
+   | `TOKEN_REVIEW_MAX_CONCURRENT`  | `128`   | Active uncached credential checks, each holding its slot through both audiences. |
+   | `TOKEN_REVIEW_MAX_WAITING`     | `200`   | Credential checks allowed to wait for an active slot. |
+   | `TOKEN_REVIEW_MAX_WAIT`        | `1s`    | Maximum time to wait for an active slot. |
+
+   The internal admission limiter and its dedicated Kubernetes client use the
+   same QPS and burst settings. The values must be positive.
+   If admission rejects a check, the token cache
+   can reuse that result for ten seconds. Check
+   `telepresence_auth_rate_limited{listener="internal"}` alongside
+   `telepresence_token_review_requests_total` and RPC outcomes. A review
+   rejected at admission never reaches the Kubernetes client.
 
 4. **Enable Scraping for Traffic Manager Metrics**
    To ensure that these metrics are collected regularly by your Prometheus server and to maintain a historical record, it's essential to enable scraping. If you're using the default Prometheus configuration, you can achieve this by specifying specific pod annotations as follows:
@@ -100,12 +120,22 @@ for the traffic-manager process. `process_cpu_seconds_total` and
 `process_resident_memory_bytes` show its CPU and memory usage, and the
 `go_*` metrics, such as `go_goroutines`, show the state of the Go runtime.
 
+## Sidecar Pod Checks
+
+A shared Service can contribute one verification decision for each participating workload.
+A `hit` reuses verified pod identities and a connected sidecar. A `fallback` enters live
+reconciliation with cached checks enabled, and `disabled` enters it with cached checks
+disabled. Live reconciliation can still fail. Dry runs and manually configured agents
+that bypass this verification do not contribute to the counter.
+
+Before the metrics server starts, the manager logs the start and elapsed time of
+traffic-agent informer setup and initial agent configuration regeneration at info level.
+
 ## External Endpoint Authentication Metrics
 
 The `telepresence_auth_*` counters carry a `listener` label distinguishing
-the `external` control endpoint from the `internal` in-cluster one; today
-only the external listener is instrumented, and its series exist only when
-the traffic-manager publishes an
+the `external` control endpoint from the `internal` in-cluster one.
+The external series exists when the traffic-manager publishes an
 [external control endpoint](../reference/external-endpoint.md). That
 listener authenticates callers the Kubernetes API server has not vetted:
 anyone with network access to it can submit a bearer token, and each

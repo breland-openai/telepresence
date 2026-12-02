@@ -89,36 +89,43 @@ func (s *service) SetDNSMappings(ctx context.Context, req *rpc.SetDNSMappingsReq
 
 func (s *service) Connect(ctx context.Context, info *rpc.NetworkConfig) (reply *rpc.DaemonStatus, err error) {
 	reply = &rpc.DaemonStatus{Version: client.VersionInfo(ctx)}
-	err = s.withSession(ctx, func(_ context.Context, session *session) error {
-		if !s.isOwnerLocked(ctx) {
-			return daemon.ErrRootDaemonInUse()
+	for {
+		s.sessionLock.Lock()
+		if s.quitting {
+			s.sessionLock.Unlock()
+			return nil, status.Error(codes.Unavailable, "the root daemon is shutting down")
 		}
-		reply.OutboundConfig = s.session.getNetworkConfig()
-		reply.TunnelTransport = s.session.tunnelTransportRPC()
-		reply.AgentTransports = s.session.agentTransportsRPC()
-		reply.VifInterfaceName = s.session.vifInterfaceNameRPC()
-		return nil
-	})
-	if err == nil {
-		return reply, nil
+		if s.session != nil && s.session.Err() == nil {
+			if !s.isOwnerLocked(ctx) {
+				s.sessionLock.Unlock()
+				return nil, daemon.ErrRootDaemonInUse()
+			}
+			reply.OutboundConfig = s.session.getNetworkConfig()
+			reply.TunnelTransport = s.session.tunnelTransportRPC()
+			reply.AgentTransports = s.session.agentTransportsRPC()
+			reply.VifInterfaceName = s.session.vifInterfaceNameRPC()
+			s.sessionLock.Unlock()
+			return reply, nil
+		}
+		select {
+		case <-s.sessionRunning:
+			// Keep the lock through initialization. A predecessor has finished
+			// removing its DNS rules and routes before this attempt installs any.
+		default:
+			finished := s.sessionRunning
+			s.sessionLock.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, status.FromContextError(ctx.Err()).Err()
+			case <-s.Done():
+				return nil, status.FromContextError(s.Err()).Err()
+			case <-finished:
+				continue
+			}
+		}
+		break
 	}
-
-	s.sessionLock.Lock()
 	defer s.sessionLock.Unlock()
-	if s.session != nil {
-		if !s.isOwnerLocked(ctx) {
-			return nil, daemon.ErrRootDaemonInUse()
-		}
-		// Someone took the lock before we did and created a session.
-		reply.OutboundConfig = s.session.getNetworkConfig()
-		reply.TunnelTransport = s.session.tunnelTransportRPC()
-		reply.AgentTransports = s.session.agentTransportsRPC()
-		reply.VifInterfaceName = s.session.vifInterfaceNameRPC()
-		return reply, nil
-	}
-	if s.quitting {
-		return nil, status.Error(codes.Unavailable, "the root daemon is shutting down")
-	}
 
 	cfg, err := sessionConfig(s, client.GetConfig(s), info.ClientConfig, s.managed)
 	if err != nil {
@@ -148,6 +155,9 @@ func (s *service) Connect(ctx context.Context, info *rpc.NetworkConfig) (reply *
 	initErrCh := make(chan error, 1)
 
 	sessionRunning := make(chan struct{})
+	// Failed and canceled initialization attempts also own asynchronous workers.
+	// Publish their completion barrier before starting any of those workers.
+	s.sessionRunning = sessionRunning
 	go func() {
 		defer func() {
 			sessionCancel(context.Canceled)
@@ -157,11 +167,20 @@ func (s *service) Connect(ctx context.Context, info *rpc.NetworkConfig) (reply *
 			}
 			close(sessionRunning)
 		}()
-		s.runSession(sn, initErrCh)
+		s.runSession(sn, initErrCh, sessionCancel)
 		s.clearSession(sn)
 	}()
 	select {
 	case <-sn.Done():
+		// Failed startup publishes its cause before cancellation. Preserve it
+		// when both the result and cancellation become ready together.
+		select {
+		case err = <-initErrCh:
+			if err != nil {
+				return nil, err
+			}
+		default:
+		}
 		// Session (or service) was canceled.
 		return nil, status.Error(codes.Canceled, "session canceled")
 	case <-ctx.Done():
@@ -189,7 +208,6 @@ func (s *service) Connect(ctx context.Context, info *rpc.NetworkConfig) (reply *
 		clog.Infof(sn, "canceling root daemon session: %v", cause)
 		sessionCancel(cause)
 	}
-	s.sessionRunning = sessionRunning
 	return reply, nil
 }
 
@@ -321,6 +339,38 @@ func (s *service) WatchAgentPods(stream rpc.Daemon_WatchAgentPodsServer) error {
 			return err
 		}
 	}
+}
+
+func (s *service) AddLocalClientRedirect(ctx context.Context, request *rpc.ReroutePortRequest) (rsp *emptypb.Empty, err error) {
+	err = s.withSession(ctx, func(_ context.Context, session *session) error {
+		var ap types.AddrPortProto
+		err = ap.UnmarshalBinary(request.DstHostPort)
+		if err == nil {
+			session.addLocalClientRedirect(ap, uint16(request.SrcPort))
+		}
+		return err
+	})
+	return &emptypb.Empty{}, err
+}
+
+func (s *service) RemoveLocalClientRedirect(ctx context.Context, request *rpc.ReroutePortRequest) (rsp *emptypb.Empty, err error) {
+	err = s.withSession(ctx, func(_ context.Context, session *session) error {
+		var ap types.AddrPortProto
+		err = ap.UnmarshalBinary(request.DstHostPort)
+		if err == nil {
+			session.removeLocalClientRedirect(ap)
+		}
+		return err
+	})
+	return &emptypb.Empty{}, err
+}
+
+func (s *service) ListLocalClientRedirects(ctx context.Context, _ *emptypb.Empty) (rsp *rpc.LocalClientRedirects, err error) {
+	err = s.withSession(ctx, func(_ context.Context, session *session) error {
+		rsp = &rpc.LocalClientRedirects{Redirects: session.listLocalClientRedirects()}
+		return nil
+	})
+	return rsp, err
 }
 
 // ProvideCredentials receives the user daemon's answers to the session's credential requests. It runs

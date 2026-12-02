@@ -1576,6 +1576,104 @@ func (x *SetInterceptShortcutsRequest) GetShortcuts() []*InterceptShortcut {
 	return nil
 }
 
+type LocalClientRedirect struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// host_port is a iputil.ProtoAddrPort in binary format
+	DstHostPort []byte `protobuf:"bytes,1,opt,name=dst_host_port,json=dstHostPort,proto3" json:"dst_host_port,omitempty"`
+	// local_port is the port on localhost that traffic is redirected to.
+	LocalPort     uint32 `protobuf:"varint,2,opt,name=local_port,json=localPort,proto3" json:"local_port,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LocalClientRedirect) Reset() {
+	*x = LocalClientRedirect{}
+	mi := &file_daemon_daemon_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LocalClientRedirect) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LocalClientRedirect) ProtoMessage() {}
+
+func (x *LocalClientRedirect) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_daemon_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LocalClientRedirect.ProtoReflect.Descriptor instead.
+func (*LocalClientRedirect) Descriptor() ([]byte, []int) {
+	return file_daemon_daemon_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *LocalClientRedirect) GetDstHostPort() []byte {
+	if x != nil {
+		return x.DstHostPort
+	}
+	return nil
+}
+
+func (x *LocalClientRedirect) GetLocalPort() uint32 {
+	if x != nil {
+		return x.LocalPort
+	}
+	return 0
+}
+
+type LocalClientRedirects struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Redirects     []*LocalClientRedirect `protobuf:"bytes,1,rep,name=redirects,proto3" json:"redirects,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LocalClientRedirects) Reset() {
+	*x = LocalClientRedirects{}
+	mi := &file_daemon_daemon_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LocalClientRedirects) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LocalClientRedirects) ProtoMessage() {}
+
+func (x *LocalClientRedirects) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_daemon_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LocalClientRedirects.ProtoReflect.Descriptor instead.
+func (*LocalClientRedirects) Descriptor() ([]byte, []int) {
+	return file_daemon_daemon_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *LocalClientRedirects) GetRedirects() []*LocalClientRedirect {
+	if x != nil {
+		return x.Redirects
+	}
+	return nil
+}
+
 type QuitResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Set to true when the root daemon runs as a service.
@@ -1586,7 +1684,7 @@ type QuitResponse struct {
 
 func (x *QuitResponse) Reset() {
 	*x = QuitResponse{}
-	mi := &file_daemon_daemon_proto_msgTypes[25]
+	mi := &file_daemon_daemon_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1598,7 +1696,7 @@ func (x *QuitResponse) String() string {
 func (*QuitResponse) ProtoMessage() {}
 
 func (x *QuitResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_daemon_proto_msgTypes[25]
+	mi := &file_daemon_daemon_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1611,7 +1709,7 @@ func (x *QuitResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuitResponse.ProtoReflect.Descriptor instead.
 func (*QuitResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_daemon_proto_rawDescGZIP(), []int{25}
+	return file_daemon_daemon_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *QuitResponse) GetRootDaemonWillContinue() bool {
@@ -1652,7 +1750,7 @@ type Activity struct {
 
 func (x *Activity) Reset() {
 	*x = Activity{}
-	mi := &file_daemon_daemon_proto_msgTypes[26]
+	mi := &file_daemon_daemon_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1664,7 +1762,7 @@ func (x *Activity) String() string {
 func (*Activity) ProtoMessage() {}
 
 func (x *Activity) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_daemon_proto_msgTypes[26]
+	mi := &file_daemon_daemon_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1677,7 +1775,7 @@ func (x *Activity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Activity.ProtoReflect.Descriptor instead.
 func (*Activity) Descriptor() ([]byte, []int) {
-	return file_daemon_daemon_proto_rawDescGZIP(), []int{26}
+	return file_daemon_daemon_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *Activity) GetActivity() *timestamppb.Timestamp {
@@ -1843,7 +1941,13 @@ const file_daemon_daemon_proto_rawDesc = "" +
 	"\x1aSetInterceptTargetsRequest\x12>\n" +
 	"\atargets\x18\x01 \x03(\v2$.telepresence.daemon.InterceptTargetR\atargets\"d\n" +
 	"\x1cSetInterceptShortcutsRequest\x12D\n" +
-	"\tshortcuts\x18\x01 \x03(\v2&.telepresence.daemon.InterceptShortcutR\tshortcuts\"I\n" +
+	"\tshortcuts\x18\x01 \x03(\v2&.telepresence.daemon.InterceptShortcutR\tshortcuts\"X\n" +
+	"\x13LocalClientRedirect\x12\"\n" +
+	"\rdst_host_port\x18\x01 \x01(\fR\vdstHostPort\x12\x1d\n" +
+	"\n" +
+	"local_port\x18\x02 \x01(\rR\tlocalPort\"^\n" +
+	"\x14LocalClientRedirects\x12F\n" +
+	"\tredirects\x18\x01 \x03(\v2(.telepresence.daemon.LocalClientRedirectR\tredirects\"I\n" +
 	"\fQuitResponse\x129\n" +
 	"\x19root_daemon_will_continue\x18\x01 \x01(\bR\x16rootDaemonWillContinue\"\xe3\x02\n" +
 	"\bActivity\x126\n" +
@@ -1854,7 +1958,7 @@ const file_daemon_daemon_proto_rawDesc = "" +
 	"\x10outbound_tunnels\x18\x04 \x01(\x03R\x0foutboundTunnels\x124\n" +
 	"\x16outbound_tunnel_errors\x18\x05 \x01(\x03R\x14outboundTunnelErrors\x12%\n" +
 	"\x0eincoming_dials\x18\x06 \x01(\x03R\rincomingDials\x120\n" +
-	"\x14incoming_dial_errors\x18\a \x01(\x03R\x12incomingDialErrors2\xfa\f\n" +
+	"\x14incoming_dial_errors\x18\a \x01(\x03R\x12incomingDialErrors2\x92\x0f\n" +
 	"\x06Daemon\x12C\n" +
 	"\aVersion\x12\x16.google.protobuf.Empty\x1a .telepresence.common.VersionInfo\x12C\n" +
 	"\x06Status\x12\x16.google.protobuf.Empty\x1a!.telepresence.daemon.DaemonStatus\x12A\n" +
@@ -1873,7 +1977,10 @@ const file_daemon_daemon_proto_rawDesc = "" +
 	"\bLookupIP\x12$.telepresence.daemon.LookupIPRequest\x1a%.telepresence.daemon.LookupIPResponse\x12T\n" +
 	"\x11RerouteRemotePort\x12'.telepresence.daemon.ReroutePortRequest\x1a\x16.google.protobuf.Empty\x12b\n" +
 	"\x15SetInterceptShortcuts\x121.telepresence.daemon.SetInterceptShortcutsRequest\x1a\x16.google.protobuf.Empty\x12^\n" +
-	"\x13SetInterceptTargets\x12/.telepresence.daemon.SetInterceptTargetsRequest\x1a\x16.google.protobuf.Empty\x12J\n" +
+	"\x13SetInterceptTargets\x12/.telepresence.daemon.SetInterceptTargetsRequest\x1a\x16.google.protobuf.Empty\x12Y\n" +
+	"\x16AddLocalClientRedirect\x12'.telepresence.daemon.ReroutePortRequest\x1a\x16.google.protobuf.Empty\x12\\\n" +
+	"\x19RemoveLocalClientRedirect\x12'.telepresence.daemon.ReroutePortRequest\x1a\x16.google.protobuf.Empty\x12]\n" +
+	"\x18ListLocalClientRedirects\x12\x16.google.protobuf.Empty\x1a).telepresence.daemon.LocalClientRedirects\x12J\n" +
 	"\x0fActivityWatcher\x12\x16.google.protobuf.Empty\x1a\x1d.telepresence.daemon.Activity0\x01\x12O\n" +
 	"\x0eWatchAgentPods\x12#.telepresence.daemon.AgentPodsDelta\x1a\x16.google.protobuf.Empty(\x01\x12f\n" +
 	"\x12ProvideCredentials\x12$.telepresence.daemon.CredentialReply\x1a&.telepresence.daemon.CredentialRequest(\x010\x01B6Z4github.com/telepresenceio/telepresence/rpc/v2/daemonb\x06proto3"
@@ -1890,7 +1997,7 @@ func file_daemon_daemon_proto_rawDescGZIP() []byte {
 	return file_daemon_daemon_proto_rawDescData
 }
 
-var file_daemon_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_daemon_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
 var file_daemon_daemon_proto_goTypes = []any{
 	(*DaemonStatus)(nil),                 // 0: telepresence.daemon.DaemonStatus
 	(*TunnelTransport)(nil),              // 1: telepresence.daemon.TunnelTransport
@@ -1917,83 +2024,92 @@ var file_daemon_daemon_proto_goTypes = []any{
 	(*InterceptTarget)(nil),              // 22: telepresence.daemon.InterceptTarget
 	(*SetInterceptTargetsRequest)(nil),   // 23: telepresence.daemon.SetInterceptTargetsRequest
 	(*SetInterceptShortcutsRequest)(nil), // 24: telepresence.daemon.SetInterceptShortcutsRequest
-	(*QuitResponse)(nil),                 // 25: telepresence.daemon.QuitResponse
-	(*Activity)(nil),                     // 26: telepresence.daemon.Activity
-	nil,                                  // 27: telepresence.daemon.NetworkConfig.KubeFlagsEntry
-	nil,                                  // 28: telepresence.daemon.AgentPodsDelta.UpsertsEntry
-	nil,                                  // 29: telepresence.daemon.Environment.EnvEntry
-	(*common.VersionInfo)(nil),           // 30: telepresence.common.VersionInfo
-	(*durationpb.Duration)(nil),          // 31: google.protobuf.Duration
-	(*manager.SessionInfo)(nil),          // 32: telepresence.manager.SessionInfo
-	(*timestamppb.Timestamp)(nil),        // 33: google.protobuf.Timestamp
-	(*manager.AgentPodInfo)(nil),         // 34: telepresence.manager.AgentPodInfo
-	(*emptypb.Empty)(nil),                // 35: google.protobuf.Empty
-	(*manager.LogLevelRequest)(nil),      // 36: telepresence.manager.LogLevelRequest
+	(*LocalClientRedirect)(nil),          // 25: telepresence.daemon.LocalClientRedirect
+	(*LocalClientRedirects)(nil),         // 26: telepresence.daemon.LocalClientRedirects
+	(*QuitResponse)(nil),                 // 27: telepresence.daemon.QuitResponse
+	(*Activity)(nil),                     // 28: telepresence.daemon.Activity
+	nil,                                  // 29: telepresence.daemon.NetworkConfig.KubeFlagsEntry
+	nil,                                  // 30: telepresence.daemon.AgentPodsDelta.UpsertsEntry
+	nil,                                  // 31: telepresence.daemon.Environment.EnvEntry
+	(*common.VersionInfo)(nil),           // 32: telepresence.common.VersionInfo
+	(*durationpb.Duration)(nil),          // 33: google.protobuf.Duration
+	(*manager.SessionInfo)(nil),          // 34: telepresence.manager.SessionInfo
+	(*timestamppb.Timestamp)(nil),        // 35: google.protobuf.Timestamp
+	(*manager.AgentPodInfo)(nil),         // 36: telepresence.manager.AgentPodInfo
+	(*emptypb.Empty)(nil),                // 37: google.protobuf.Empty
+	(*manager.LogLevelRequest)(nil),      // 38: telepresence.manager.LogLevelRequest
 }
 var file_daemon_daemon_proto_depIdxs = []int32{
 	7,  // 0: telepresence.daemon.DaemonStatus.outbound_config:type_name -> telepresence.daemon.NetworkConfig
-	30, // 1: telepresence.daemon.DaemonStatus.version:type_name -> telepresence.common.VersionInfo
+	32, // 1: telepresence.daemon.DaemonStatus.version:type_name -> telepresence.common.VersionInfo
 	1,  // 2: telepresence.daemon.DaemonStatus.tunnel_transport:type_name -> telepresence.daemon.TunnelTransport
 	2,  // 3: telepresence.daemon.DaemonStatus.agent_transports:type_name -> telepresence.daemon.AgentTransport
 	4,  // 4: telepresence.daemon.DNSConfig.mappings:type_name -> telepresence.daemon.DNSMapping
-	31, // 5: telepresence.daemon.DNSConfig.lookup_timeout:type_name -> google.protobuf.Duration
-	32, // 6: telepresence.daemon.NetworkConfig.session:type_name -> telepresence.manager.SessionInfo
+	33, // 5: telepresence.daemon.DNSConfig.lookup_timeout:type_name -> google.protobuf.Duration
+	34, // 6: telepresence.daemon.NetworkConfig.session:type_name -> telepresence.manager.SessionInfo
 	6,  // 7: telepresence.daemon.NetworkConfig.subnet_via_workloads:type_name -> telepresence.daemon.SubnetViaWorkload
-	27, // 8: telepresence.daemon.NetworkConfig.kube_flags:type_name -> telepresence.daemon.NetworkConfig.KubeFlagsEntry
-	28, // 9: telepresence.daemon.AgentPodsDelta.upserts:type_name -> telepresence.daemon.AgentPodsDelta.UpsertsEntry
+	29, // 8: telepresence.daemon.NetworkConfig.kube_flags:type_name -> telepresence.daemon.NetworkConfig.KubeFlagsEntry
+	30, // 9: telepresence.daemon.AgentPodsDelta.upserts:type_name -> telepresence.daemon.AgentPodsDelta.UpsertsEntry
 	4,  // 10: telepresence.daemon.SetDNSMappingsRequest.mappings:type_name -> telepresence.daemon.DNSMapping
-	31, // 11: telepresence.daemon.WaitForAgentIPRequest.timeout:type_name -> google.protobuf.Duration
-	29, // 12: telepresence.daemon.Environment.env:type_name -> telepresence.daemon.Environment.EnvEntry
+	33, // 11: telepresence.daemon.WaitForAgentIPRequest.timeout:type_name -> google.protobuf.Duration
+	31, // 12: telepresence.daemon.Environment.env:type_name -> telepresence.daemon.Environment.EnvEntry
 	22, // 13: telepresence.daemon.SetInterceptTargetsRequest.targets:type_name -> telepresence.daemon.InterceptTarget
 	21, // 14: telepresence.daemon.SetInterceptShortcutsRequest.shortcuts:type_name -> telepresence.daemon.InterceptShortcut
-	33, // 15: telepresence.daemon.Activity.activity:type_name -> google.protobuf.Timestamp
-	31, // 16: telepresence.daemon.Activity.session_duration:type_name -> google.protobuf.Duration
-	34, // 17: telepresence.daemon.AgentPodsDelta.UpsertsEntry.value:type_name -> telepresence.manager.AgentPodInfo
-	35, // 18: telepresence.daemon.Daemon.Version:input_type -> google.protobuf.Empty
-	35, // 19: telepresence.daemon.Daemon.Status:input_type -> google.protobuf.Empty
-	35, // 20: telepresence.daemon.Daemon.Quit:input_type -> google.protobuf.Empty
-	7,  // 21: telepresence.daemon.Daemon.Connect:input_type -> telepresence.daemon.NetworkConfig
-	35, // 22: telepresence.daemon.Daemon.Disconnect:input_type -> google.protobuf.Empty
-	35, // 23: telepresence.daemon.Daemon.GetNetworkConfig:input_type -> google.protobuf.Empty
-	3,  // 24: telepresence.daemon.Daemon.SetDNSTopLevelDomains:input_type -> telepresence.daemon.Domains
-	11, // 25: telepresence.daemon.Daemon.SetDNSExcludes:input_type -> telepresence.daemon.SetDNSExcludesRequest
-	12, // 26: telepresence.daemon.Daemon.SetDNSMappings:input_type -> telepresence.daemon.SetDNSMappingsRequest
-	36, // 27: telepresence.daemon.Daemon.SetLogLevel:input_type -> telepresence.manager.LogLevelRequest
-	17, // 28: telepresence.daemon.Daemon.TranslateEnvIPs:input_type -> telepresence.daemon.Environment
-	35, // 29: telepresence.daemon.Daemon.WaitForNetwork:input_type -> google.protobuf.Empty
-	13, // 30: telepresence.daemon.Daemon.WaitForAgentIP:input_type -> telepresence.daemon.WaitForAgentIPRequest
-	15, // 31: telepresence.daemon.Daemon.LookupIP:input_type -> telepresence.daemon.LookupIPRequest
-	20, // 32: telepresence.daemon.Daemon.RerouteRemotePort:input_type -> telepresence.daemon.ReroutePortRequest
-	24, // 33: telepresence.daemon.Daemon.SetInterceptShortcuts:input_type -> telepresence.daemon.SetInterceptShortcutsRequest
-	23, // 34: telepresence.daemon.Daemon.SetInterceptTargets:input_type -> telepresence.daemon.SetInterceptTargetsRequest
-	35, // 35: telepresence.daemon.Daemon.ActivityWatcher:input_type -> google.protobuf.Empty
-	10, // 36: telepresence.daemon.Daemon.WatchAgentPods:input_type -> telepresence.daemon.AgentPodsDelta
-	9,  // 37: telepresence.daemon.Daemon.ProvideCredentials:input_type -> telepresence.daemon.CredentialReply
-	30, // 38: telepresence.daemon.Daemon.Version:output_type -> telepresence.common.VersionInfo
-	0,  // 39: telepresence.daemon.Daemon.Status:output_type -> telepresence.daemon.DaemonStatus
-	25, // 40: telepresence.daemon.Daemon.Quit:output_type -> telepresence.daemon.QuitResponse
-	0,  // 41: telepresence.daemon.Daemon.Connect:output_type -> telepresence.daemon.DaemonStatus
-	35, // 42: telepresence.daemon.Daemon.Disconnect:output_type -> google.protobuf.Empty
-	7,  // 43: telepresence.daemon.Daemon.GetNetworkConfig:output_type -> telepresence.daemon.NetworkConfig
-	35, // 44: telepresence.daemon.Daemon.SetDNSTopLevelDomains:output_type -> google.protobuf.Empty
-	35, // 45: telepresence.daemon.Daemon.SetDNSExcludes:output_type -> google.protobuf.Empty
-	35, // 46: telepresence.daemon.Daemon.SetDNSMappings:output_type -> google.protobuf.Empty
-	35, // 47: telepresence.daemon.Daemon.SetLogLevel:output_type -> google.protobuf.Empty
-	17, // 48: telepresence.daemon.Daemon.TranslateEnvIPs:output_type -> telepresence.daemon.Environment
-	35, // 49: telepresence.daemon.Daemon.WaitForNetwork:output_type -> google.protobuf.Empty
-	14, // 50: telepresence.daemon.Daemon.WaitForAgentIP:output_type -> telepresence.daemon.WaitForAgentIPResponse
-	16, // 51: telepresence.daemon.Daemon.LookupIP:output_type -> telepresence.daemon.LookupIPResponse
-	35, // 52: telepresence.daemon.Daemon.RerouteRemotePort:output_type -> google.protobuf.Empty
-	35, // 53: telepresence.daemon.Daemon.SetInterceptShortcuts:output_type -> google.protobuf.Empty
-	35, // 54: telepresence.daemon.Daemon.SetInterceptTargets:output_type -> google.protobuf.Empty
-	26, // 55: telepresence.daemon.Daemon.ActivityWatcher:output_type -> telepresence.daemon.Activity
-	35, // 56: telepresence.daemon.Daemon.WatchAgentPods:output_type -> google.protobuf.Empty
-	8,  // 57: telepresence.daemon.Daemon.ProvideCredentials:output_type -> telepresence.daemon.CredentialRequest
-	38, // [38:58] is the sub-list for method output_type
-	18, // [18:38] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	25, // 15: telepresence.daemon.LocalClientRedirects.redirects:type_name -> telepresence.daemon.LocalClientRedirect
+	35, // 16: telepresence.daemon.Activity.activity:type_name -> google.protobuf.Timestamp
+	33, // 17: telepresence.daemon.Activity.session_duration:type_name -> google.protobuf.Duration
+	36, // 18: telepresence.daemon.AgentPodsDelta.UpsertsEntry.value:type_name -> telepresence.manager.AgentPodInfo
+	37, // 19: telepresence.daemon.Daemon.Version:input_type -> google.protobuf.Empty
+	37, // 20: telepresence.daemon.Daemon.Status:input_type -> google.protobuf.Empty
+	37, // 21: telepresence.daemon.Daemon.Quit:input_type -> google.protobuf.Empty
+	7,  // 22: telepresence.daemon.Daemon.Connect:input_type -> telepresence.daemon.NetworkConfig
+	37, // 23: telepresence.daemon.Daemon.Disconnect:input_type -> google.protobuf.Empty
+	37, // 24: telepresence.daemon.Daemon.GetNetworkConfig:input_type -> google.protobuf.Empty
+	3,  // 25: telepresence.daemon.Daemon.SetDNSTopLevelDomains:input_type -> telepresence.daemon.Domains
+	11, // 26: telepresence.daemon.Daemon.SetDNSExcludes:input_type -> telepresence.daemon.SetDNSExcludesRequest
+	12, // 27: telepresence.daemon.Daemon.SetDNSMappings:input_type -> telepresence.daemon.SetDNSMappingsRequest
+	38, // 28: telepresence.daemon.Daemon.SetLogLevel:input_type -> telepresence.manager.LogLevelRequest
+	17, // 29: telepresence.daemon.Daemon.TranslateEnvIPs:input_type -> telepresence.daemon.Environment
+	37, // 30: telepresence.daemon.Daemon.WaitForNetwork:input_type -> google.protobuf.Empty
+	13, // 31: telepresence.daemon.Daemon.WaitForAgentIP:input_type -> telepresence.daemon.WaitForAgentIPRequest
+	15, // 32: telepresence.daemon.Daemon.LookupIP:input_type -> telepresence.daemon.LookupIPRequest
+	20, // 33: telepresence.daemon.Daemon.RerouteRemotePort:input_type -> telepresence.daemon.ReroutePortRequest
+	24, // 34: telepresence.daemon.Daemon.SetInterceptShortcuts:input_type -> telepresence.daemon.SetInterceptShortcutsRequest
+	23, // 35: telepresence.daemon.Daemon.SetInterceptTargets:input_type -> telepresence.daemon.SetInterceptTargetsRequest
+	20, // 36: telepresence.daemon.Daemon.AddLocalClientRedirect:input_type -> telepresence.daemon.ReroutePortRequest
+	20, // 37: telepresence.daemon.Daemon.RemoveLocalClientRedirect:input_type -> telepresence.daemon.ReroutePortRequest
+	37, // 38: telepresence.daemon.Daemon.ListLocalClientRedirects:input_type -> google.protobuf.Empty
+	37, // 39: telepresence.daemon.Daemon.ActivityWatcher:input_type -> google.protobuf.Empty
+	10, // 40: telepresence.daemon.Daemon.WatchAgentPods:input_type -> telepresence.daemon.AgentPodsDelta
+	9,  // 41: telepresence.daemon.Daemon.ProvideCredentials:input_type -> telepresence.daemon.CredentialReply
+	32, // 42: telepresence.daemon.Daemon.Version:output_type -> telepresence.common.VersionInfo
+	0,  // 43: telepresence.daemon.Daemon.Status:output_type -> telepresence.daemon.DaemonStatus
+	27, // 44: telepresence.daemon.Daemon.Quit:output_type -> telepresence.daemon.QuitResponse
+	0,  // 45: telepresence.daemon.Daemon.Connect:output_type -> telepresence.daemon.DaemonStatus
+	37, // 46: telepresence.daemon.Daemon.Disconnect:output_type -> google.protobuf.Empty
+	7,  // 47: telepresence.daemon.Daemon.GetNetworkConfig:output_type -> telepresence.daemon.NetworkConfig
+	37, // 48: telepresence.daemon.Daemon.SetDNSTopLevelDomains:output_type -> google.protobuf.Empty
+	37, // 49: telepresence.daemon.Daemon.SetDNSExcludes:output_type -> google.protobuf.Empty
+	37, // 50: telepresence.daemon.Daemon.SetDNSMappings:output_type -> google.protobuf.Empty
+	37, // 51: telepresence.daemon.Daemon.SetLogLevel:output_type -> google.protobuf.Empty
+	17, // 52: telepresence.daemon.Daemon.TranslateEnvIPs:output_type -> telepresence.daemon.Environment
+	37, // 53: telepresence.daemon.Daemon.WaitForNetwork:output_type -> google.protobuf.Empty
+	14, // 54: telepresence.daemon.Daemon.WaitForAgentIP:output_type -> telepresence.daemon.WaitForAgentIPResponse
+	16, // 55: telepresence.daemon.Daemon.LookupIP:output_type -> telepresence.daemon.LookupIPResponse
+	37, // 56: telepresence.daemon.Daemon.RerouteRemotePort:output_type -> google.protobuf.Empty
+	37, // 57: telepresence.daemon.Daemon.SetInterceptShortcuts:output_type -> google.protobuf.Empty
+	37, // 58: telepresence.daemon.Daemon.SetInterceptTargets:output_type -> google.protobuf.Empty
+	37, // 59: telepresence.daemon.Daemon.AddLocalClientRedirect:output_type -> google.protobuf.Empty
+	37, // 60: telepresence.daemon.Daemon.RemoveLocalClientRedirect:output_type -> google.protobuf.Empty
+	26, // 61: telepresence.daemon.Daemon.ListLocalClientRedirects:output_type -> telepresence.daemon.LocalClientRedirects
+	28, // 62: telepresence.daemon.Daemon.ActivityWatcher:output_type -> telepresence.daemon.Activity
+	37, // 63: telepresence.daemon.Daemon.WatchAgentPods:output_type -> google.protobuf.Empty
+	8,  // 64: telepresence.daemon.Daemon.ProvideCredentials:output_type -> telepresence.daemon.CredentialRequest
+	42, // [42:65] is the sub-list for method output_type
+	19, // [19:42] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_daemon_daemon_proto_init() }
@@ -2008,7 +2124,7 @@ func file_daemon_daemon_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_daemon_daemon_proto_rawDesc), len(file_daemon_daemon_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   30,
+			NumMessages:   32,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

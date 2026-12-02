@@ -21,7 +21,6 @@ import (
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/keepalive"
 	"k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	argorollouts "github.com/datawire/argo-rollouts-go-client/pkg/client/clientset/versioned"
@@ -88,13 +87,22 @@ func MainWithEnv(ctx context.Context) (err error) {
 	// pod-reconciliation paths. client-go's default 5 QPS / 10 burst budget is too
 	// small for clusters with many watched namespaces and can make unrelated
 	// workload reconciliation queue for longer than the webhook timeout.
-	cfg.QPS = 50
-	cfg.Burst = 100
-	ki, err := kubernetes.NewForConfig(cfg)
+	cfg.QPS, cfg.Burst = env.KubeAPILimits()
+	kubeLimiterFailures := newKubeClientRateLimitFailures()
+	ki, err := newKubeClient(cfg, kubeLimiterFailures)
 	if err != nil {
 		return fmt.Errorf("unable to create the Kubernetes Interface from InClusterConfig: %w", err)
 	}
-	ari, err := argorollouts.NewForConfig(cfg)
+	limits := env.InternalTokenReviewLimits()
+	tokenReviewClient, err := newTokenReviewClient(cfg, limits.QPS, limits.Burst)
+	if err != nil {
+		return fmt.Errorf("unable to create the Kubernetes TokenReview client: %w", err)
+	}
+	clog.Infof(ctx, "Internal TokenReview limits: QPS=%g burst=%d maxConcurrent=%d maxWaiting=%d maxWait=%s",
+		limits.QPS, limits.Burst, limits.MaxConcurrent, limits.MaxWaiting, limits.MaxWait)
+	argoConfig := rest.CopyConfig(cfg)
+	argoConfig.RateLimiter = managerutil.NewKubeRateLimiter(argoConfig.QPS, argoConfig.Burst, nil)
+	ari, err := argorollouts.NewForConfig(argoConfig)
 	if err != nil {
 		return fmt.Errorf("unable to create the Argo Rollouts Interface from InClusterConfig: %w", err)
 	}
@@ -142,7 +150,10 @@ func MainWithEnv(ctx context.Context) (err error) {
 
 		// We load the Map regardless of if the agent-injector is enabled or not. Intercepts can still
 		// be added manually.
+		started := time.Now()
+		clog.Info(ctx, "Setting up traffic-agent informers")
 		watcher := mutator.Load(ctx)
+		clog.Infof(ctx, "Traffic-agent informer setup finished in %s", time.Since(started))
 		ctx = mutator.WithMap(ctx, watcher)
 
 		if mgrFactory {
@@ -182,7 +193,7 @@ func MainWithEnv(ctx context.Context) (err error) {
 		}
 
 		g := log.NewGroup(ctx)
-		mgr, err := NewService(ctx, g, configWatcher)
+		mgr, err := NewService(ctx, g, configWatcher, tokenReviewClient)
 		if err != nil {
 			return fmt.Errorf("unable to initialize traffic manager: %w", err)
 		}
@@ -190,6 +201,7 @@ func MainWithEnv(ctx context.Context) (err error) {
 
 		g.Go("config", namespaces.Listen)
 		if env.PrometheusPort != 0 {
+			prometheus.MustRegister(kubeLimiterFailures)
 			g.Go("prometheus", mgr.servePrometheus)
 		}
 		if env.TunnelQuicPort != 0 {
@@ -331,6 +343,8 @@ func SetGauge(ctx context.Context, metric *prometheus.GaugeVec, client, installI
 // servePrometheus serves Prometheus metrics on env.PrometheusPort.
 func (s *service) servePrometheus(ctx context.Context) error {
 	env := managerutil.GetEnv(ctx)
+	s.authenticator.RegisterMetrics(prometheus.DefaultRegisterer)
+	s.state.RegisterSidecarPodCheckMetrics(prometheus.DefaultRegisterer)
 	newGaugeFunc("telepresence_agent_count", "Number of connected traffic agents", s.state.CountAgents)
 	newGaugeFunc("telepresence_client_count", "Number of connected clients", s.state.CountClients)
 	newGaugeFunc("telepresence_active_intercept_count", "Number of active intercepts", s.state.CountIntercepts)
@@ -448,7 +462,7 @@ func (s *service) serveHTTP(ctx context.Context) error {
 			Time:    env.ClientConnectionTTL,
 			Timeout: 20 * time.Second,
 		}))...)
-	ai := auth.NewInterceptor(auth.NewAuthenticator(k8sapi.GetK8sInterface(ctx), auth.WithMintedTokens(s.mintedTokens), auth.WithReviewAdmission()), env.AuthenticationMode)
+	ai := auth.NewInterceptor(s.authenticator, env.AuthenticationMode)
 	svc := server.NewWithAuth(ctx, &server.Interceptors{Unary: ai.Unary(), Stream: ai.Stream()}, opts...)
 	s.RegisterServers(svc)
 	clog.Debugf(ctx, "Serving client connections on %s using idle TTL %s", l.Addr(), env.ClientConnectionTTL)

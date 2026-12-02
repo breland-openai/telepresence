@@ -3,10 +3,13 @@ package agent
 import (
 	"context"
 	"net/http"
+	"slices"
+	"sync"
 
 	"github.com/blang/semver/v4"
 	"github.com/puzpuzpuz/xsync/v4"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/telepresenceio/clog"
 	"github.com/telepresenceio/telepresence/rpc/v2/agent"
@@ -107,7 +110,9 @@ type state struct {
 	tlsManager       tls.Manager
 
 	// The sessionInfo and manager client are needed when forwarders establish their
-	// tunnel to the traffic-manager.
+	// tunnel to the traffic-manager. They are replaced together whenever the agent
+	// reconnects, while forwarding and metrics reporting continue concurrently.
+	managerMu   sync.RWMutex
 	sessionInfo *rpc.SessionInfo
 	manager     rpc.ManagerClient
 	mgrVer      semver.Version
@@ -132,10 +137,14 @@ type state struct {
 }
 
 func (s *state) ManagerClient() rpc.ManagerClient {
+	s.managerMu.RLock()
+	defer s.managerMu.RUnlock()
 	return s.manager
 }
 
 func (s *state) ManagerVersion() semver.Version {
+	s.managerMu.RLock()
+	defer s.managerMu.RUnlock()
 	return s.mgrVer
 }
 
@@ -149,7 +158,15 @@ func (s *state) SetSftpServer(srv *sftpserver.Server) {
 }
 
 func (s *state) SessionInfo() *rpc.SessionInfo {
+	s.managerMu.RLock()
+	defer s.managerMu.RUnlock()
 	return s.sessionInfo
+}
+
+func (s *state) managerSession() (rpc.ManagerClient, *rpc.SessionInfo) {
+	s.managerMu.RLock()
+	defer s.managerMu.RUnlock()
+	return s.manager, s.sessionInfo
 }
 
 func NewState(ctx context.Context, config Config) (State, error) {
@@ -193,6 +210,9 @@ func (s *state) TLSManager() tls.Manager {
 }
 
 func (s *state) HandleIntercepts(ctx context.Context, iis []*rpc.InterceptInfo) []*rpc.ReviewInterceptRequest {
+	if agentconfig.UsesForkAgentFields(s.ManagerVersion().String()) {
+		iis = normalizeForkIntercepts(iis)
+	}
 	var rs []*rpc.ReviewInterceptRequest
 
 	// Keep track of all InterceptInfos handled by interceptStates
@@ -229,6 +249,26 @@ func (s *state) HandleIntercepts(ctx context.Context, iis []*rpc.InterceptInfo) 
 	return rs
 }
 
+// Older fork managers publish Service membership and clear the Service UID on fallback.
+func normalizeForkIntercepts(in []*rpc.InterceptInfo) []*rpc.InterceptInfo {
+	out := in
+	copied := false
+	for i, ii := range in {
+		spec := ii.GetSpec()
+		if spec.GetSharedService() || spec.GetServiceUid() == "" || len(ii.ServiceWorkloads) == 0 || spec.Replace || spec.NodeAgent || spec.Mechanism != "http" {
+			continue
+		}
+		if !copied {
+			out = slices.Clone(in)
+			copied = true
+		}
+		projected := proto.CloneOf(ii)
+		projected.Spec.SharedService = true
+		out[i] = projected
+	}
+	return out
+}
+
 func (s *state) InterceptInfo(ctx context.Context, callerID, path string, containerPort uint16, headers http.Header) (*restapi.InterceptInfo, error) {
 	clog.Debugf(ctx, "State with %d interceptStates. InterceptInfo for callerID %q, path %q, port %d, headers %s", len(s.interceptStates), callerID, path, containerPort, headers)
 	for _, is := range s.interceptStates {
@@ -242,6 +282,8 @@ func (s *state) InterceptInfo(ctx context.Context, callerID, path string, contai
 }
 
 func (s *state) SetManager(sessionInfo *rpc.SessionInfo, manager rpc.ManagerClient, version semver.Version) {
+	s.managerMu.Lock()
+	defer s.managerMu.Unlock()
 	s.manager = manager
 	s.sessionInfo = sessionInfo
 	s.mgrVer = version
@@ -249,6 +291,8 @@ func (s *state) SetManager(sessionInfo *rpc.SessionInfo, manager rpc.ManagerClie
 }
 
 func (s *state) ResetSessionAuthorizer() {
+	s.managerMu.Lock()
+	defer s.managerMu.Unlock()
 	s.fileShareAuth.authorizer.Store(newSessionAuthorizer(s.manager, s.sessionInfo))
 }
 

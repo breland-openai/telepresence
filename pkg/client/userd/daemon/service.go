@@ -21,9 +21,11 @@ import (
 	"github.com/telepresenceio/telepresence/v2/pkg/client"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/cli/daemon"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/docker"
+	"github.com/telepresenceio/telepresence/v2/pkg/client/k8s"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/logging"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/remotefs"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/userd"
+	"github.com/telepresenceio/telepresence/v2/pkg/client/userd/trafficmgr"
 	"github.com/telepresenceio/telepresence/v2/pkg/filelocation"
 	"github.com/telepresenceio/telepresence/v2/pkg/grpc/server"
 	"github.com/telepresenceio/telepresence/v2/pkg/log"
@@ -59,6 +61,9 @@ type service struct {
 	session        userd.Session
 	sessionCancel  func(error)
 	sessionRunning chan struct{}
+	// A replacement may not start until the previous construction and its cleanup finish.
+	connecting *connectAttempt
+	newSession func(userd.Service, context.Context, *rpc.ConnectRequest, *k8s.Kubeconfig, *sync.WaitGroup) (userd.Session, *rpc.ConnectInfo, error)
 
 	fuseFtpMgr remotefs.FuseFTPManager
 
@@ -67,6 +72,7 @@ type service struct {
 
 	// The TCP address that the daemon listens to. Will be nil if the daemon listens to a unix socket.
 	daemonAddress netip.AddrPort
+	hostID        string
 
 	// Port where root daemon (or rather the embedded root daemon) starts the teleroute service.
 	teleroutePort uint16
@@ -104,6 +110,11 @@ func sweepMountPoints(ctx context.Context, cfg client.Config) {
 	}
 }
 
+type connectAttempt struct {
+	done   chan struct{}
+	cancel context.CancelCauseFunc
+}
+
 func NewService(ctx context.Context, cancel context.CancelFunc, cfg client.Config, srv *grpc.Server) userd.Service {
 	return newService(ctx, cancel, cfg, srv)
 }
@@ -115,6 +126,7 @@ func newService(ctx context.Context, cancel context.CancelFunc, cfg client.Confi
 		timedLogLevel:  log.NewTimedLevel(cfg.LogLevels().UserDaemon, clog.SetTreeLevel),
 		fuseFtpMgr:     remotefs.NewFuseFTPManager(),
 		sessionRunning: make(chan struct{}),
+		newSession:     trafficmgr.NewSession,
 	}
 	s.initFTPServer(ctx, cfg)
 	if runtime.GOOS != "windows" {
@@ -173,6 +185,7 @@ func (s *service) Server() *grpc.Server {
 const (
 	nameFlag          = "name"
 	addressFlag       = "address"
+	hostIDFlag        = "host-id"
 	embedNetworkFlag  = "embed-network"
 	pprofFlag         = "pprof"
 	teleroutePortFlag = "teleroute-port"
@@ -197,6 +210,8 @@ func Command(ctx context.Context) *cobra.Command {
 	flags.String(addressFlag, "", "TCP Address to listen to. With port 0 and an info file, the daemon chooses a port and writes it to the file.")
 	flags.String(infoFileFlag, "", "Name of the daemon info file that holds the secret that callers must present. "+
 		"Without it, the secret is read from the "+daemon.TokenEnvName+" environment variable.")
+	flags.String(hostIDFlag, "", "Host daemon cache ownership identifier")
+	_ = flags.MarkHidden(hostIDFlag)
 	flags.Bool(embedNetworkFlag, false, "Embed network functionality in the user daemon. Requires capability NET_ADMIN")
 	flags.Uint16(pprofFlag, 0, "start pprof server on the given port")
 	flags.Uint16(teleroutePortFlag, 0, "start teleroute server on the given port")
@@ -218,11 +233,17 @@ func (s *service) configReload(c context.Context) error {
 	})
 }
 
-func runAliveAndCancellationSession(ctx context.Context, cancel context.CancelFunc, daemonID *daemon.Identifier, wg *sync.WaitGroup) {
+func runAliveAndCancellationSession(ctx context.Context, cancel context.CancelFunc, daemonID *daemon.Identifier, address netip.AddrPort, hostID string, wg *sync.WaitGroup) {
 	wg.Add(1)
 	defer wg.Done()
 	g := log.NewGroup(ctx)
-	runAliveAndCancellation(g, cancel, daemonID.InfoFileName(), "-"+daemonID.String())
+	if hostID == "" {
+		runAliveAndCancellation(g, cancel, daemonID.InfoFileName(), "-"+daemonID.String())
+	} else {
+		g.Go("info-kicker-"+daemonID.String(), func(ctx context.Context) error {
+			return daemon.KeepHostInfoAlive(ctx, address.Port(), hostID, cancel)
+		})
+	}
 	if err := g.Wait(); err != nil {
 		clog.Error(ctx, err)
 	}
@@ -315,10 +336,11 @@ func internalRun(c context.Context, flags *pflag.FlagSet) error {
 
 	daemonAddress := grpcListener.Addr().(interface{ AddrPort() netip.AddrPort }).AddrPort()
 	clog.Debugf(c, "Listener opened on %s", grpcListener.Addr())
+	hostID, _ := flags.GetString(hostIDFlag)
 
 	// A daemon that was told to choose its own port announces it in the info file once it listens.
 	if infoFile, _ := flags.GetString(infoFileFlag); infoFile != "" && daemon.IsEphemeralAddress(addrStr) {
-		if err = daemon.NewUserInfoLoader(c).PublishPort(infoFile, daemonAddress.Port()); err != nil {
+		if err = daemon.NewUserInfoLoader(c).PublishHostPort(infoFile, daemonAddress.Port(), hostID); err != nil {
 			return err
 		}
 	}
@@ -354,6 +376,7 @@ func internalRun(c context.Context, flags *pflag.FlagSet) error {
 
 	s.rootSessionInProc = rootSessionInProc
 	s.daemonAddress = daemonAddress
+	s.hostID = hostID
 	if tp, err := flags.GetUint16(teleroutePortFlag); err == nil && tp > 0 {
 		clog.Debugf(c, "Using teleroute %d", tp)
 		s.teleroutePort = tp
@@ -366,7 +389,9 @@ func internalRun(c context.Context, flags *pflag.FlagSet) error {
 	g.Go("config-reload", s.configReload)
 	if !rootSessionInProc {
 		// User daemon process survives multiple sessions.
-		runAliveAndCancellation(g, svcCancel, daemon.InfoFileName, "")
+		g.Go("info-kicker", func(ctx context.Context) error {
+			return daemon.KeepHostInfoAlive(ctx, daemonAddress.Port(), s.hostID, svcCancel)
+		})
 	}
 
 	// Start the anonymous usage sender. The user daemon is the long-lived

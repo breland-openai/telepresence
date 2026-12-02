@@ -340,13 +340,13 @@ func (iv *Interviewer) legacyAccessDefault() bool {
 // enforceAuthDefault is the "Enforce caller authentication?" default: on a
 // fresh install, whether this caller's kubeconfig has a bearer token or a
 // client certificate; otherwise the installed release's own setting, or the
-// chart's default when the release does not set it.
+// installed chart's default when the release does not set it.
 func (iv *Interviewer) enforceAuthDefault() bool {
 	if !iv.Facts.Release.Installed {
 		auth := iv.Facts.ClientAuth
 		return auth.Bearer || auth.X509
 	}
-	return iv.effective.AuthEnforced()
+	return iv.Facts.Release.authEnforced()
 }
 
 // explainEnforceAuth prints why the enforce-auth question matters and how
@@ -357,7 +357,7 @@ func (iv *Interviewer) explainEnforceAuth() {
 	ioutil.Println(iv.Out, "traffic-manager at a published address instead of through the Kubernetes API.")
 	ioutil.Println(iv.Out, iv.callerAuthLine())
 
-	if iv.Facts.Release.Installed && iv.Facts.Release.Values.AuthEnforced() {
+	if iv.Facts.Release.Installed && iv.Facts.Release.authEnforced() {
 		ioutil.Println(iv.Out, "The installed traffic-manager already enforces authentication.")
 	}
 }
