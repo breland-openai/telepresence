@@ -347,7 +347,7 @@ func TestSessionBoundHandlers_MissingSession(t *testing.T) {
 			_, err := mgr.GetKnownWorkloadKinds(sctx, tc.session)
 			require.Equal(t, codes.NotFound, status.Code(err))
 			_, err = mgr.LookupDNS(sctx, &rpc.DNSRequest{Session: tc.session, Name: "echo.default.", Type: 1})
-			require.Equal(t, codes.InvalidArgument, status.Code(err))
+			require.Equal(t, codes.NotFound, status.Code(err))
 			_, err = mgr.UninstallAgents(sctx, &rpc.UninstallAgentsRequest{SessionInfo: tc.session})
 			require.Equal(t, codes.NotFound, status.Code(err))
 			err = mgr.WatchClusterInfo(tc.session, newFakeServerStream[rpc.ClusterInfo](sctx))

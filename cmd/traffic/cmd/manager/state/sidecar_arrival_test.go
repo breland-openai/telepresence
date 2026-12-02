@@ -732,7 +732,10 @@ func TestRemoveReplacedInterceptDispatchesPublishedRestoredConfiguration(t *test
 				ObjectMeta: meta.ObjectMeta{Name: "app", Namespace: "testing", UID: "work", Generation: 1},
 				Spec: apps.StatefulSetSpec{
 					Replicas: ptr.To(int32(1)), Selector: &meta.LabelSelector{MatchLabels: map[string]string{"app": "echo"}},
-					Template: core.PodTemplateSpec{ObjectMeta: meta.ObjectMeta{Labels: map[string]string{"app": "echo"}}},
+					Template: core.PodTemplateSpec{
+						ObjectMeta: meta.ObjectMeta{Labels: map[string]string{"app": "echo"}},
+						Spec:       core.PodSpec{Containers: []core.Container{{Name: "echo", Image: "echo"}}},
+					},
 				},
 				Status: apps.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, CurrentReplicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1},
 			}
