@@ -412,6 +412,9 @@ jobs:
           v=$(go run build-aux/genversion/main.go ${{github.run_id}})
           echo "TELEPRESENCE_VERSION=$v" >> "$GITHUB_ENV"
           echo "TELEPRESENCE_SEMVER=${v#v}" >> "$GITHUB_ENV"
+      - name: Set the inotify limit for regression tests
+        # Minikube's kubelet and the host root daemon share the runner's limit.
+        run: sudo sysctl -w fs.inotify.max_user_instances=8192
       - name: Start minikube
         uses: medyagh/setup-minikube@latest
         with:

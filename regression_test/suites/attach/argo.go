@@ -137,8 +137,9 @@ func (s *ArgoRollouts) ensureArgoRollouts(t *testing.T) {
 		t.Fatalf("wait for rollouts.argoproj.io CRD: %v", err)
 	}
 	if _, err := r.Kubectl(ctx, argoNamespace, "rollout", "status",
-		"deploy/"+argoControllerDeployment, "--timeout=120s"); err != nil {
-		t.Fatalf("wait for argo-rollouts controller rollout: %v", err)
+		"deploy/"+argoControllerDeployment, "--timeout=180s"); err != nil {
+		events, _ := r.Kubectl(ctx, argoNamespace, "get", "events", "--field-selector", "type!=Normal")
+		t.Fatalf("wait for argo-rollouts controller rollout: %v\n%s", err, events)
 	}
 
 	s.argoReady = true
