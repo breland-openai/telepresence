@@ -167,7 +167,7 @@ func (s *service) Connect(ctx context.Context, info *rpc.NetworkConfig) (reply *
 			}
 			close(sessionRunning)
 		}()
-		sn.run(initErrCh, sessionCancel)
+		s.runSession(sn, initErrCh, sessionCancel)
 		s.clearSession(sn)
 	}()
 	select {

@@ -375,14 +375,11 @@ func TestWatchSessionEvents_InactiveAgentFiltered(t *testing.T) {
 	inactiveAgent := proto.Clone(testAgents["hello"]).(*rpc.AgentInfo)
 	inactiveAgent.PodUid = "inactive-pod-uid"
 
-	// Mark the pod inactive before the agent's AgentSession ever lands in state.
-	// ArriveAsAgent (which calls state.AddAgent) itself refuses to add an agent
-	// for an already-inactive pod, so RestoreAgent -- which performs no such
-	// check -- is used to get the (inactive) AgentSession into state directly,
-	// the way an agent that reconnects after racing with an eviction lands
-	// there.
-	mutator.GetMap(svcCtx).Inactivate(types.UID(inactiveAgent.PodUid))
 	restoreTestAgents(svcCtx, mgr, inactiveAgent)
+	mutator.GetMap(svcCtx).Inactivate(types.UID(inactiveAgent.PodUid))
+
+	wse, err := client.WatchSessionEvents(ctx, &rpc.SessionEventsRequest{Session: aliceSess})
+	req.NoError(err)
 
 	// A sentinel arrives normally right after; it proves the stream is alive
 	// and that the inactive agent's upsert produced no message of its own.

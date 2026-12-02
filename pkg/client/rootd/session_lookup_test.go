@@ -362,10 +362,10 @@ func TestClusterLookupUsesManagerProvidedIncludeSuffix(t *testing.T) {
 	fixture.session.dnsServer.Lock()
 	fixture.session.dnsServer.IncludeSuffixes = nil
 	fixture.session.dnsServer.Unlock()
-	fixture.session.dnsServer.SetClusterDNS(&manager.DNS{
+	require.NoError(t, fixture.session.dnsServer.SetClusterDNS(t.Context(), &manager.DNS{
 		IncludeSuffixes: []string{".MESH.EXAMPLE"},
 		ClusterDomain:   "cluster.local.",
-	}, netip.AddrPort{})
+	}, netip.AddrPort{}))
 
 	records, rCode, err := fixture.session.clusterLookup(context.Background(),
 		lookupQuestion("service.mesh.example.", dns2.TypeA))
@@ -528,7 +528,7 @@ func TestClusterLookupWorkloadScope(t *testing.T) {
 			fixture.session.dnsServer.IncludeSuffixes = tt.include
 			fixture.session.dnsServer.Unlock()
 			if tt.clusterDomain != "" {
-				fixture.session.dnsServer.SetClusterDNS(&manager.DNS{ClusterDomain: tt.clusterDomain}, netip.AddrPort{})
+				require.NoError(t, fixture.session.dnsServer.SetClusterDNS(t.Context(), &manager.DNS{ClusterDomain: tt.clusterDomain}, netip.AddrPort{}))
 			}
 
 			records, rCode, err := fixture.session.clusterLookup(context.Background(),

@@ -451,52 +451,12 @@ func (s *State) transferServiceParticipantReview(intercept *Intercept, key strin
 		return false
 	}
 
-	var replacement *AgentSession
-	s.EachAgent(func(_ tunnel.SessionID, agent *AgentSession) bool {
-		if agent.PodName == removed.PodName || agent.PodIp == "" || agent.ContainerEnvironmentOmitted ||
-			agentParticipantKey(agent.AgentInfo) != key ||
-			!AgentMatchesInterceptInfo(agent.AgentInfo, intercept) {
-			return true
-		}
-		containerName := serviceInterceptContainerName(agent.AgentInfo, intercept.Spec)
-		if len(agent.Containers) > 0 && agent.Containers[containerName] == nil &&
-			(containerName != "" || len(agent.Containers) != 1) {
-			return true
-		}
-		if replacement == nil || agent.PodName < replacement.PodName {
-			replacement = agent
-		}
-		return true
-	})
+	replacement := s.replacementParticipantAgent(intercept, key, removed)
 	if replacement == nil {
 		return false
 	}
-
-	review := proto.Clone(participant.review).(*rpc.ReviewInterceptRequest)
-	review.PodIp = replacement.PodIp
-	review.FtpPort = replacement.FtpPort
-	review.SftpPort = replacement.SftpPort
-	if review.Session != nil && replacement.sessionID() != "" {
-		review.Session = &rpc.SessionInfo{SessionId: string(replacement.sessionID())}
-	}
-
-	container := serviceInterceptContainer(replacement.AgentInfo, intercept.Spec)
-	if container != nil {
-		container = proto.Clone(container).(*rpc.AgentInfo_ContainerInfo)
-		// Preserve the keys authorized by the original agent review. This
-		// also keeps excluded environment variables excluded if a restored
-		// agent snapshot or exclusion settings changed in the meantime.
-		for name := range review.Environment {
-			if value, ok := container.Environment[name]; ok {
-				review.Environment[name] = value
-			} else {
-				delete(review.Environment, name)
-			}
-		}
-		review.MountPoint = container.MountPoint
-		review.Mounts = container.Mounts
-	} else if len(replacement.Containers) > 0 || len(review.Environment) > 0 ||
-		review.MountPoint != "" || len(review.Mounts) > 0 {
+	review := reviewForReplacementAgent(participant.review, replacement, intercept.Spec)
+	if review == nil {
 		return false
 	}
 

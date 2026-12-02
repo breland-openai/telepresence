@@ -302,7 +302,10 @@ func (t *tokenReviewer) authenticate(ctx context.Context, token string, managerO
 	return t.review(ctx, token, auds, "api", limiter, slots, waiters != nil)
 }
 
-func (t *tokenReviewer) review(ctx context.Context, token string, audiences []string, audienceLabel string, limiter *rate.Limiter, slots chan struct{}, internal bool) (*authenticator.Response, bool, error) {
+func (t *tokenReviewer) review(
+	ctx context.Context, token string, audiences []string, audienceLabel string,
+	limiter *rate.Limiter, slots chan struct{}, internal bool,
+) (*authenticator.Response, bool, error) {
 	if internal {
 		// Every HTTP review, including an audience fallback, pays for a
 		// rate token. Only active credential checks can wait here.

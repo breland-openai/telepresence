@@ -54,6 +54,7 @@ var callClasses = map[string]callEntry{
 	"WatchLogLevel":          {classInternal, "used by the traffic-agents"},
 	"GetQuicAgentCert":       {classInternal, "used by the traffic-agents"},
 	"WatchQuicBackends":      {classInternal, "used by the traffic-agents"},
+	"WatchInterceptRoutes":   {classInternal, "requires a Kubernetes routing observer grant"},
 	"ReportMetrics":          {classInternal, "used by the traffic-agents"},
 	// No session.
 	"Version":                         {classNoSession, "asked before a session exists"},

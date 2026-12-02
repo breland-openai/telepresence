@@ -95,7 +95,8 @@ func TestRegenerateAgentMapsSkipsUnannotatedPodOwner(t *testing.T) {
 
 	cw := NewWatcher()
 	require.NoError(t, cw.RegenerateAgentMaps(ctx, cfg.AgentImage))
-	require.Equal(t, cfg, cw.Get(wl.GetName(), ns))
+	// Generating a config for this workload requires a matching Service.
+	require.Nil(t, cw.Get(wl.GetName(), ns))
 	require.Empty(t, client.Actions())
 
 	// An annotated pod still needs an authoritative owner if the cache misses.

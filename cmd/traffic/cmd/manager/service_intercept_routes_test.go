@@ -30,6 +30,7 @@ import (
 	"github.com/telepresenceio/telepresence/v2/cmd/traffic/cmd/manager/managerutil"
 	"github.com/telepresenceio/telepresence/v2/cmd/traffic/cmd/manager/state"
 	"github.com/telepresenceio/telepresence/v2/pkg/agentconfig"
+	"github.com/telepresenceio/telepresence/v2/pkg/authz"
 	"github.com/telepresenceio/telepresence/v2/pkg/k8sapi"
 )
 
@@ -128,7 +129,7 @@ func TestWatchInterceptRoutesAuthorization(t *testing.T) {
 	ctx := testutil.NewContext(t, true)
 	_, mgr, sctx := getTestClientConnAndService(ctx, t, nil, func(env *managerutil.Env) {
 		env.AuthenticationMode = auth.ModePermissive
-		env.AuthorizationRequiredGrant = auth.GrantAny
+		env.AuthorizationRequiredGrant = authz.GrantAny
 	})
 	cs := k8sapi.GetK8sInterface(sctx).(*fake.Clientset)
 	rec := &sarRecorder{}
@@ -194,13 +195,13 @@ func TestWatchInterceptRoutesScopedSnapshotsUpdatesAndReauthentication(t *testin
 	require.Empty(t, recvInterceptRoutesForInstance(t, stream, managerID).Routes, "a new watch must emit a complete initial snapshot")
 	visible := routingTestIntercept("client-session:visible", "default", "visible")
 	foreign := routingTestIntercept("foreign-session:hidden", "other", "hidden")
-	mgr.State().RestoreIntercepts(sctx, []*rpc.InterceptInfo{foreign}, time.Now())
+	require.NoError(t, mgr.State().RestoreIntercepts(sctx, []*rpc.InterceptInfo{foreign}, time.Now()))
 	select {
 	case snap := <-stream.ch:
 		t.Fatalf("a foreign change triggered the scoped stream: %v", snap)
 	case <-time.After(50 * time.Millisecond):
 	}
-	mgr.State().RestoreIntercepts(sctx, []*rpc.InterceptInfo{visible}, time.Now())
+	require.NoError(t, mgr.State().RestoreIntercepts(sctx, []*rpc.InterceptInfo{visible}, time.Now()))
 	routes := recvInterceptRoutesForInstance(t, stream, managerID).Routes
 	require.Len(t, routes, 1)
 	require.Equal(t, "visible", routes[0].Name)
@@ -260,7 +261,7 @@ func TestWatchInterceptRoutesManagerInstanceChangesAfterRestart(t *testing.T) {
 			}()
 			require.Empty(t, recvInterceptRoutesForInstance(t, stream, managerID).Routes,
 				"the restarted manager sends its changed instance ID before clients restore routes")
-			mgr.State().RestoreIntercepts(sctx, []*rpc.InterceptInfo{intercept}, time.Now())
+			require.NoError(t, mgr.State().RestoreIntercepts(sctx, []*rpc.InterceptInfo{intercept}, time.Now()))
 			snapshot := recvInterceptRoutesForInstance(t, stream, managerID)
 			require.Len(t, snapshot.Routes, 1)
 			require.Equal(t, rpc.InterceptDispositionType_WAITING, snapshot.Routes[0].Disposition)

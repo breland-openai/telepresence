@@ -763,10 +763,10 @@ func TestRemoveReplacedInterceptDispatchesPublishedRestoredConfiguration(t *test
 				return true, nil, nil
 			})
 			s := &State{backgroundCtx: ctx, intercepts: cache.NewMap[string, *Intercept](interceptEqual, time.Millisecond)}
-			s.RestoreIntercepts(ctx, []*rpc.InterceptInfo{{Id: "replaced", Spec: &rpc.InterceptSpec{
+			require.NoError(t, s.RestoreIntercepts(ctx, []*rpc.InterceptInfo{{Id: "replaced", ClientSession: &rpc.SessionInfo{SessionId: "client"}, Spec: &rpc.InterceptSpec{
 				Name: "replace", Agent: work.Name, Namespace: work.Namespace, WorkloadKind: string(k8sapi.StatefulSetKind),
 				ContainerName: "echo", ServiceName: "app", PortIdentifier: "80", NoDefaultPort: tc.noDefault, Replace: true,
-			}}}, time.Now())
+			}}}, time.Now()))
 			s.RemoveIntercept("replaced")
 			_, exists := s.intercepts.Load("replaced")
 			assert.False(t, exists)
@@ -876,10 +876,10 @@ func TestRemoveRestoredNodeInterceptDoesNotMutateSameWorkloadSidecar(t *testing.
 		return true, nil, nil
 	})
 	s := newNodeAgentWatchTestState(ctx)
-	s.RestoreIntercepts(ctx, []*rpc.InterceptInfo{{Id: "node", Disposition: rpc.InterceptDispositionType_ACTIVE, Spec: &rpc.InterceptSpec{
+	require.NoError(t, s.RestoreIntercepts(ctx, []*rpc.InterceptInfo{{Id: "node", ClientSession: &rpc.SessionInfo{SessionId: "client"}, Disposition: rpc.InterceptDispositionType_ACTIVE, Spec: &rpc.InterceptSpec{
 		Name: "node", Agent: work.Name, Namespace: work.Namespace, WorkloadKind: string(k8sapi.StatefulSetKind),
 		ContainerName: "echo", NoDefaultPort: true, NodeAgent: true,
-	}}}, time.Now())
+	}}}, time.Now()))
 	key := nodeAgentWatchKey{name: work.Name, namespace: work.Namespace}
 	_, watching := s.nodeAgentPodWatchers.Load(key)
 	require.True(t, watching)

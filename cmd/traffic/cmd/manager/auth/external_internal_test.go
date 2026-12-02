@@ -101,13 +101,12 @@ func TestReviewAdmission_ConcurrencyCap_ResourceExhausted(t *testing.T) {
 
 func TestReviewAdmission_InternalMode(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		mode        Mode
-		method      string
-		wantCode    codes.Code
-		unavailable bool
+		name     string
+		mode     Mode
+		method   string
+		wantCode codes.Code
 	}{
-		{name: "permissive", mode: ModePermissive, method: "/m", wantCode: codes.OK, unavailable: true},
+		{name: "permissive", mode: ModePermissive, method: "/m", wantCode: codes.ResourceExhausted},
 		{name: "enforcing", mode: ModeEnforcing, method: "/m", wantCode: codes.ResourceExhausted},
 		{name: "permissive routing observer", mode: ModePermissive, method: watchInterceptRoutesMethod, wantCode: codes.ResourceExhausted},
 		{name: "disabled routing observer", mode: ModeDisabled, method: watchInterceptRoutesMethod, wantCode: codes.ResourceExhausted},
@@ -119,7 +118,7 @@ func TestReviewAdmission_InternalMode(t *testing.T) {
 
 			ctx, err := i.authenticate(externalCtxWithBearer("token"), tc.method)
 			assert.Equal(t, tc.wantCode, status.Code(err))
-			assert.Equal(t, tc.unavailable, AuthUnavailable(ctx))
+			assert.False(t, AuthUnavailable(ctx))
 			assert.Nil(t, PrincipalFrom(ctx))
 		})
 	}

@@ -291,6 +291,8 @@ func (s *state) SetManager(sessionInfo *rpc.SessionInfo, manager rpc.ManagerClie
 }
 
 func (s *state) ResetSessionAuthorizer() {
+	s.managerMu.Lock()
+	defer s.managerMu.Unlock()
 	s.fileShareAuth.authorizer.Store(newSessionAuthorizer(s.manager, s.sessionInfo))
 }
 

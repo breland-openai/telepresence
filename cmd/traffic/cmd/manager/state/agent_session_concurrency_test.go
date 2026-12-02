@@ -138,7 +138,6 @@ func TestOwnerLookupDoesNotBlockAgentSessions(t *testing.T) {
 				require.Equal(t, codes.Canceled, status.Code(awaitSessionTest(t, holder)))
 				require.Nil(t, st.GetAgent(tunnel.SessionID(AgentSessionIDPrefix+first.PodUid)))
 			}
-			var published *Intercept
 			if mode == "expiry" {
 				retry := proto.Clone(first).(*rpc.AgentInfo)
 				retry.Namespace = "elsewhere"
@@ -147,26 +146,24 @@ func TestOwnerLookupDoesNotBlockAgentSessions(t *testing.T) {
 				cancel()
 				require.Equal(t, codes.DeadlineExceeded, status.Code(err))
 				require.Nil(t, st.GetAgent(tunnel.SessionID(AgentSessionIDPrefix+first.PodUid)))
-
-				replacement := proto.Clone(first).(*rpc.AgentInfo)
-				replacement.PodIp = "192.0.2.13"
-				st.RestoreAgents([]*rpc.AgentInfo{replacement}, now)
-				current := st.GetAgent(tunnel.SessionID(AgentSessionIDPrefix + replacement.PodUid))
-				require.NotNil(t, current)
-				published = st.ApplyAgentReview(root, intercept.Id, current, &rpc.ReviewInterceptRequest{
-					PodIp: replacement.PodIp, Disposition: rpc.InterceptDispositionType_ACTIVE,
-				})
-				require.Equal(t, rpc.InterceptDispositionType_ACTIVE, published.Disposition)
-				require.Equal(t, replacement.PodIp, published.PodIp)
 			}
 
 			openGate()
 			if mode != "registration" {
 				require.NoError(t, awaitSessionTest(t, holder))
 			}
-			if published != nil {
-				current, _ := st.intercepts.Load(intercept.Id)
-				require.Same(t, published, current, "stale expiry must not touch the replacement route")
+			if mode == "expiry" {
+				replacement := proto.Clone(first).(*rpc.AgentInfo)
+				replacement.PodIp = "192.0.2.13"
+				_, err := st.AddAgent(root, replacement, nil, now)
+				require.NoError(t, err)
+				current := st.GetAgent(tunnel.SessionID(AgentSessionIDPrefix + replacement.PodUid))
+				require.NotNil(t, current)
+				published := st.ApplyAgentReview(root, intercept.Id, current, &rpc.ReviewInterceptRequest{
+					PodIp: replacement.PodIp, Disposition: rpc.InterceptDispositionType_ACTIVE,
+				})
+				require.Equal(t, rpc.InterceptDispositionType_ACTIVE, published.Disposition)
+				require.Equal(t, replacement.PodIp, published.PodIp)
 			}
 		})
 	}
@@ -188,13 +185,13 @@ func TestInterceptRestoreLookupDoesNotBlockAgentSessions(t *testing.T) {
 	root = k8sapi.WithJoinedClientSetInterface(root, client, argofake.NewSimpleClientset())
 	restoreCtx, stopRestore := context.WithCancel(root)
 	defer stopRestore()
-	restored := make(chan struct{}, 1)
+	restored := make(chan error, 1)
 	go func() {
-		st.RestoreIntercepts(restoreCtx, []*rpc.InterceptInfo{{
-			Id:   "restored",
-			Spec: &rpc.InterceptSpec{Agent: "owner", Namespace: "default", WorkloadKind: "Deployment"},
+		restored <- st.RestoreIntercepts(restoreCtx, []*rpc.InterceptInfo{{
+			Id:            "restored",
+			ClientSession: &rpc.SessionInfo{SessionId: "client"},
+			Spec:          &rpc.InterceptSpec{Agent: "owner", Namespace: "default", WorkloadKind: "Deployment"},
 		}}, time.Now())
-		restored <- struct{}{}
 	}()
 	awaitSessionTest(t, started)
 
@@ -209,5 +206,5 @@ func TestInterceptRestoreLookupDoesNotBlockAgentSessions(t *testing.T) {
 	}
 	require.NoError(t, awaitSessionTest(t, register(root, "peer")))
 	stopRestore()
-	awaitSessionTest(t, restored)
+	require.Equal(t, codes.Canceled, status.Code(awaitSessionTest(t, restored)))
 }

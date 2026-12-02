@@ -479,7 +479,7 @@ func (c *configWatcher) startWatchers(ctx context.Context, iwc *informersWithCan
 			}
 		}
 	}
-	iwc.eventRegs[podWatcher], err = c.watchPods(ifns[podWatcher])
+	iwc.eventRegs[podWatcher], err = c.watchPods(ctx, ifns[podWatcher])
 	return err
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/telepresenceio/telepresence/v2/pkg/client"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/cli/daemon"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/k8s"
+	"github.com/telepresenceio/telepresence/v2/pkg/client/rootd/dns"
 	"github.com/telepresenceio/telepresence/v2/pkg/filelocation"
 	"github.com/telepresenceio/telepresence/v2/pkg/types"
 )
@@ -50,9 +51,10 @@ func newGuardFixtureManaged(t *testing.T, managed bool) *guardFixture {
 		return &session{
 			Cluster:   &k8s.Cluster{Kubeconfig: &k8s.Kubeconfig{Context: sessionCtx}},
 			l4PortMap: xsync.NewMap[types.AddrPortProto, uint16](),
+			dnsServer: dns.NewServer(client.GetConfig(sessionCtx).DNS(), "default", nil),
 		}, nil
 	}
-	s.runSession = func(sn *session, initErrs chan<- error) {
+	s.runSession = func(sn *session, initErrs chan<- error, _ context.CancelCauseFunc) {
 		close(initErrs)
 		<-sn.Done()
 	}

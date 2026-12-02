@@ -64,7 +64,7 @@ type service struct {
 
 	// newSession and runSession create and run the session. They are replaced by tests.
 	newSession func(sessionCtx, dialCtx context.Context, mi *rpc.NetworkConfig, activity chan<- time.Time, cleanupDNSRouting func(context.Context)) (*session, error)
-	runSession func(sn *session, initErrs chan<- error)
+	runSession func(sn *session, initErrs chan<- error, cancel context.CancelCauseFunc)
 
 	// sessionRunning is closed when the session is done running. It is never nil and is closed
 	// while no session has run.

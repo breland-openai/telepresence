@@ -483,6 +483,7 @@ func newSession(
 	dnsConfig := cfg.DNS()
 	dnsConfig.IncludeSuffixes = dns.ValidNames(s, "include suffix", dnsConfig.IncludeSuffixes, true)
 	dnsConfig.ExcludeSuffixes = dns.ValidNames(s, "exclude suffix", dnsConfig.ExcludeSuffixes, true)
+	dnsConfig.PreserveLocalClusterDNSNames = dns.ValidNames(s, "local cluster DNS name", dnsConfig.PreserveLocalClusterDNSNames, false)
 	s.localClusterDNSMappings = discoverLocalClusterDNSMappings(s, dnsConfig, rt.VirtualSubnet)
 	s.initializeDNSServer(dnsConfig)
 	s.SetTopLevelDomains(nil)

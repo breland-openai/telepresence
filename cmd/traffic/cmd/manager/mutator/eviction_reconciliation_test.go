@@ -496,6 +496,7 @@ func TestDroppedAgentConfigStopsEvictions(t *testing.T) {
 	}
 
 	f.removeFromStore(withAgent)
+	f.addToStore(agentPod(ns, "echo-bare-replacement", name, k8sapi.DeploymentKind, "", true))
 	pending, err = f.cw.reconcile(f.ctx, key)
 	require.NoError(t, err)
 	assert.False(t, pending)

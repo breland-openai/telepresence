@@ -1452,7 +1452,9 @@ func TestAgentPodWatchWithdrawsAndRestoresInactivePod(t *testing.T) {
 	defer cancel()
 	conn, mgr, ctx := getTestClientConnAndService(ctx, t, nil)
 	defer conn.Close()
-	projection := (&service{state: mgr.State()}).newAgentPodProjection(ctx, "client")
+	ctx, cancelCause := context.WithCancelCause(ctx)
+	defer cancelCause(nil)
+	projection := (&service{state: mgr.State()}).newAgentPodProjection(ctx, cancelCause, new(state.ClientSession), "client")
 	pods := &projectionPodMap{Map: projection.m}
 	projection.m = pods
 	agents := make(chan cache.Delta[tunnel.SessionID, *state.AgentSession], 1)

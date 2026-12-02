@@ -142,10 +142,7 @@ func (i *Interceptor) authenticate(ctx context.Context, method string) (context.
 		if i.reviewAdmissionWarnings.Allow() {
 			clog.Warnf(ctx, "call to %s was rejected by review admission (warnings rate-limited)", method)
 		}
-		if enforcing {
-			return ctx, status.Error(codes.ResourceExhausted, "too many authentication attempts")
-		}
-		ctx = WithAuthUnavailable(ctx)
+		return ctx, status.Error(codes.ResourceExhausted, "too many authentication attempts")
 	default:
 		clog.Errorf(ctx, "token authentication unavailable for %s: %v", method, err)
 		if enforcing {

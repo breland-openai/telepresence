@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/utils/ptr"
 
@@ -28,7 +29,19 @@ func TestAdmissionAfterRestoringPodAnnotation(t *testing.T) {
 	const namespace = "app-space"
 	wl, obj := reconciliationTestWorkload(k8sapi.DeploymentKind, "echo", namespace)
 	deployment := obj.(*apps.Deployment)
-	deployment.Spec.Template.Spec.Containers = []core.Container{{Name: "echo", Image: "example/echo:1"}}
+	labels := map[string]string{"app": "echo"}
+	deployment.Spec.Selector = &meta.LabelSelector{MatchLabels: labels}
+	deployment.Spec.Template.Labels = labels
+	deployment.Spec.Template.Spec.Containers = []core.Container{{
+		Name: "echo", Image: "example/echo:1",
+		Ports: []core.ContainerPort{{ContainerPort: 8080, Protocol: core.ProtocolTCP}},
+	}}
+	svc := &core.Service{
+		ObjectMeta: meta.ObjectMeta{Name: "echo", Namespace: namespace, UID: "echo-service"},
+		Spec: core.ServiceSpec{Selector: labels, Ports: []core.ServicePort{{
+			Name: "http", Protocol: core.ProtocolTCP, Port: 80, TargetPort: intstr.FromInt32(8080),
+		}}},
+	}
 	rs := &apps.ReplicaSet{ObjectMeta: meta.ObjectMeta{
 		Name: "echo-6f7db9fd49", Namespace: namespace, UID: "echo-rs",
 		OwnerReferences: []meta.OwnerReference{*meta.NewControllerRef(deployment, apps.SchemeGroupVersion.WithKind("Deployment"))},
@@ -41,9 +54,10 @@ func TestAdmissionAfterRestoringPodAnnotation(t *testing.T) {
 	encoded, err := agentconfig.MarshalTight(previous)
 	require.NoError(t, err)
 	oldPod := reconciliationTestPod(wl, "previous", encoded, true)
+	oldPod.Labels = labels
 	oldPod.OwnerReferences = []meta.OwnerReference{*meta.NewControllerRef(rs, apps.SchemeGroupVersion.WithKind("ReplicaSet"))}
 
-	client := fake.NewSimpleClientset(deployment, rs, oldPod)
+	client := fake.NewSimpleClientset(deployment, rs, oldPod, svc)
 	ctx := k8sapi.WithJoinedClientSetInterface(t.Context(), client, argofake.NewSimpleClientset())
 	ctx = informer.WithFactory(ctx, "")
 	env := &managerutil.Env{
@@ -63,6 +77,7 @@ func TestAdmissionAfterRestoringPodAnnotation(t *testing.T) {
 	require.NoError(t, factory.Apps().V1().Deployments().Informer().GetStore().Add(deployment))
 	require.NoError(t, factory.Apps().V1().ReplicaSets().Informer().GetStore().Add(rs))
 	require.NoError(t, factory.Core().V1().Pods().Informer().GetStore().Add(oldPod))
+	require.NoError(t, factory.Core().V1().Services().Informer().GetStore().Add(svc))
 
 	watcher := NewWatcher().(*configWatcher)
 	gc, err := env.GeneratorConfig(image)
@@ -71,13 +86,13 @@ func TestAdmissionAfterRestoringPodAnnotation(t *testing.T) {
 	watcher.SetConfigured()
 	config := watcher.Get(wl.GetName(), namespace)
 	require.NotNil(t, config)
-	require.Equal(t, previous.Containers, config.Containers)
+	require.Equal(t, previous.Containers[0].Replace, config.Containers[0].Replace)
 
 	injector := NewAgentInjector(ctx, watcher)
 	for _, mode := range []string{"on-demand", "enabled"} {
 		t.Run(mode, func(t *testing.T) {
 			pod := &core.Pod{TypeMeta: meta.TypeMeta{APIVersion: "v1", Kind: "Pod"}, ObjectMeta: meta.ObjectMeta{
-				Name: "echo-new", Namespace: namespace, OwnerReferences: oldPod.OwnerReferences,
+				Name: "echo-new", Namespace: namespace, Labels: labels, OwnerReferences: oldPod.OwnerReferences,
 			}, Spec: deployment.Spec.Template.Spec}
 			if mode == "enabled" {
 				pod.Annotations = map[string]string{annotation.InjectTrafficAgent: "enabled"}

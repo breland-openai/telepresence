@@ -42,13 +42,13 @@ func (m *metricsManagerClient) ReportMetrics(
 }
 
 func TestReportMetricsBeforeManagerConnection(t *testing.T) {
-	s := &state{}
+	s := &state{fileShareAuth: new(fileShareAuth)}
 	s.ReportMetrics(context.Background(), &rpc.TunnelMetrics{ClientSessionId: "early-session"})
 	require.NoError(t, s.RefreshQuicAgentListener(context.Background(), context.Background()))
 }
 
 func TestReportMetricsFollowsManagerReconnects(t *testing.T) {
-	s := &state{}
+	s := &state{fileShareAuth: new(fileShareAuth)}
 	first := &metricsManagerClient{reports: make(chan *rpc.TunnelMetrics, 1)}
 	second := &metricsManagerClient{reports: make(chan *rpc.TunnelMetrics, 1)}
 
@@ -75,7 +75,7 @@ func TestReportMetricsFollowsManagerReconnects(t *testing.T) {
 
 func TestManagerStateConcurrentReconnects(t *testing.T) {
 	const iterations = 100
-	s := &state{}
+	s := &state{fileShareAuth: new(fileShareAuth)}
 	manager := &metricsManagerClient{reports: make(chan *rpc.TunnelMetrics, iterations)}
 	ctx := context.Background()
 	var workers sync.WaitGroup

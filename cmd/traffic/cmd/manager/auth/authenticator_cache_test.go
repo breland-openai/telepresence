@@ -92,6 +92,11 @@ func TestAuthenticateFailureCacheExpires(t *testing.T) {
 
 				recovered.Store(true)
 				_, err = a.Authenticate(context.Background(), "token")
+				if transportFailure {
+					require.NoError(t, err)
+					require.Equal(t, wantCalls+1, calls.Load())
+					return
+				}
 				require.ErrorIs(t, err, wantErr)
 				require.Equal(t, wantCalls, calls.Load())
 

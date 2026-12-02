@@ -227,11 +227,11 @@ func (s *service) CheckConnect(ctx context.Context, cr *rpc.ConnectRequest) (*em
 }
 
 func (s *service) Disconnect(ctx context.Context, ex *empty.Empty) (*empty.Empty, error) {
-	s.cancelSession(ctx)
+	s.cancelSession()
 	return &empty.Empty{}, nil
 }
 
-func (s *service) cancelSession(ctx context.Context) {
+func (s *service) cancelSession() {
 	s.sessionLock.RLock()
 	oldSession, cancel := s.session, s.sessionCancel
 	if oldSession == nil && s.connecting != nil {
@@ -444,7 +444,7 @@ func (s *service) SetLogLevel(ctx context.Context, request *rpc.LogLevelRequest)
 }
 
 func (s *service) Quit(ctx context.Context, ex *empty.Empty) (qr *daemon.QuitResponse, err error) {
-	s.cancelSession(ctx)
+	s.cancelSession()
 	s.quit(false)
 	rootCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()

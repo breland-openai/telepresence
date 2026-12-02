@@ -48,7 +48,7 @@ func TestTokenReviewMetricsExcludeCacheHits(t *testing.T) {
 		wantCounts := map[[2]string]float64{
 			{"manager", "authenticated"}: 1,
 			{"manager", "rejected"}:      2,
-			{"manager", "error"}:         1,
+			{"manager", "error"}:         2,
 			{"api", "authenticated"}:     1,
 			{"api", "rejected"}:          1,
 		}

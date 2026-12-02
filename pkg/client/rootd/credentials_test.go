@@ -14,7 +14,9 @@ import (
 	"google.golang.org/grpc/status"
 
 	rpc "github.com/telepresenceio/telepresence/rpc/v2/daemon"
+	"github.com/telepresenceio/telepresence/v2/pkg/client"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/k8s"
+	"github.com/telepresenceio/telepresence/v2/pkg/client/rootd/dns"
 	"github.com/telepresenceio/telepresence/v2/pkg/log"
 	"github.com/telepresenceio/telepresence/v2/pkg/types"
 )
@@ -32,6 +34,7 @@ func newCredentialFixture(t *testing.T, first []byte) (*guardFixture, *credentia
 			Cluster:     &k8s.Cluster{Kubeconfig: &k8s.Kubeconfig{Context: sessionCtx}},
 			l4PortMap:   xsync.NewMap[types.AddrPortProto, uint16](),
 			credentials: broker,
+			dnsServer:   dns.NewServer(client.GetConfig(sessionCtx).DNS(), "default", nil),
 		}, nil
 	}
 	return f, broker

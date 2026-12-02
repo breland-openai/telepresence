@@ -394,7 +394,7 @@ func (c *configWatcher) deferEviction(ctx context.Context, state *workloadEvicti
 	return false
 }
 
-func (c *configWatcher) watchPods(ix cache.SharedIndexInformer) (cache.ResourceEventHandlerRegistration, error) {
+func (c *configWatcher) watchPods(ctx context.Context, ix cache.SharedIndexInformer) (cache.ResourceEventHandlerRegistration, error) {
 	if ix == nil {
 		return nil, nil
 	}
@@ -405,25 +405,66 @@ func (c *configWatcher) watchPods(ix cache.SharedIndexInformer) (cache.ResourceE
 		},
 		UpdateFunc: func(oldObj, newObj any) {
 			defer recoverHandlerPanic(ctx, "pod")
-			c.inactivateTerminating(newObj, false)
+			c.inactivateTerminating(ctx, newObj, false)
 			c.enqueueChangedEvictionPod(oldObj, newObj)
 		},
 		DeleteFunc: func(obj any) {
 			defer recoverHandlerPanic(ctx, "pod")
-			c.inactivateTerminating(obj, true)
+			c.inactivateTerminating(ctx, obj, true)
 			c.enqueueEvictionPod(obj)
 		},
 	})
 }
 
 // inactivateTerminating hides the agent of a pod that is being deleted or, when deleted is set, is gone.
-func (c *configWatcher) inactivateTerminating(obj any, deleted bool) {
+func (c *configWatcher) inactivateTerminating(ctx context.Context, obj any, deleted bool) {
 	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 		obj = tombstone.Obj
 	}
-	if pod, ok := obj.(*core.Pod); ok && pod.UID != "" && (deleted || pod.DeletionTimestamp != nil) {
+	if pod, ok := obj.(*core.Pod); ok && pod.UID != "" && (deleted || (pod.DeletionTimestamp != nil && !canDrainAgent(ctx, pod))) {
 		c.Inactivate(pod.UID)
 	}
+}
+
+// canDrainAgent reports whether the injected preStop hook can finish during pod termination.
+func canDrainAgent(ctx context.Context, pod *core.Pod) bool {
+	if managerutil.GetEnv(ctx).AgentPreStopDrainTimeout <= 0 {
+		return false
+	}
+
+	originalGracePeriod := int64(30)
+	if seconds := pod.Spec.TerminationGracePeriodSeconds; seconds != nil {
+		originalGracePeriod = *seconds
+	}
+	gracePeriod := originalGracePeriod
+	if seconds := pod.DeletionGracePeriodSeconds; seconds != nil {
+		gracePeriod = min(gracePeriod, *seconds)
+	}
+	if gracePeriod <= 5 {
+		return false
+	}
+
+	for i := range pod.Spec.Containers {
+		container := &pod.Spec.Containers[i]
+		if container.Name != agentconfig.ContainerName || container.Lifecycle == nil ||
+			container.Lifecycle.PreStop == nil || container.Lifecycle.PreStop.Exec == nil {
+			continue
+		}
+		command := container.Lifecycle.PreStop.Exec.Command
+		if len(command) != 3 || command[0] != "/usr/local/bin/traffic" || command[1] != "agent-drain" {
+			return false
+		}
+		timeout, err := time.ParseDuration(command[2])
+		if err != nil || timeout <= 0 {
+			return false
+		}
+		// Authenticate the hook against the pod grace period used when it
+		// was injected. A later manager setting or DELETE override can be
+		// shorter without making the existing hook untrusted; Kubernetes
+		// still bounds it to the actual remaining termination grace.
+		return timeout <= time.Duration(originalGracePeriod-5)*time.Second
+	}
+	return false
 }
 
 func (c *configWatcher) enqueueChangedEvictionPod(oldObject, newObject any) {

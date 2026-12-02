@@ -39,7 +39,7 @@ RUN \
     --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod \
     test -n "$TELEPRESENCE_VERSION" && \
-    test "$(go list -m -f '{{.Version}}' k8s.io/client-go)" = v0.37.1 && \
+    test "$(go list -m -f '{{.Version}}' k8s.io/client-go)" = v0.37.2 && \
     GOOS=$TARGETOS GOARCH=$TARGETARCH go build $TEL_COVER -o /usr/local/bin/ -trimpath -ldflags="-s -w -X=$(go list ./pkg/version).Version=$TELEPRESENCE_VERSION" ./cmd/traffic/...
 
 # The tel2 target is the one that gets published. It aims to be a small as possible.

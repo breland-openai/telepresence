@@ -571,10 +571,8 @@ func (s *State) ensureServiceWorkloads(
 	}
 	if spec.ServiceName == "" {
 		fallbackToSingleWorkload(ctx, spec, "shared interception requires the Service name")
-		return nil
+		return nil, nil
 	}
-	spec.SharedService = true
-
 	spec.SharedService = true
 	workloads, err := serviceWorkloads(ctx, spec, primary)
 	if err != nil {
@@ -1407,17 +1405,6 @@ func (s *State) ValidateAgentImage(agentImage string, extended bool) (err error)
 		err = errcat.User.New("traffic-manager does not support intercepts that require an extended traffic-agent")
 	}
 	return err
-}
-
-func (s *State) dropAgentConfig(
-	ctx context.Context,
-	wl k8sapi.Workload,
-) {
-	mm := mutator.GetMap(ctx)
-	mm.Delete(wl.GetName(), wl.GetNamespace())
-	if err := mm.EvictPodsWithAgentConfig(ctx, wl); err != nil {
-		clog.Errorf(ctx, "failed to request removal of agents from %s: %v", wl, err)
-	}
 }
 
 func (s *State) restoreAppContainer(ctx context.Context, ii *rpc.InterceptInfo, wl k8sapi.Workload) error {
