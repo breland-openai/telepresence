@@ -41,6 +41,18 @@ and the traffic-agent have gRPC servers that the clients connect to. They are co
 
 The `trafficManager` structure of the Helm chart configures the behavior of the Telepresence traffic manager.
 
+### Kubernetes client rate limits
+
+Set `KUBE_API_QPS` and `KUBE_API_BURST` in the chart's `extraEnv` to tune
+the traffic manager's Kubernetes request rate and burst at startup. QPS
+must be a positive finite number and defaults to `50`. Burst must be a
+positive integer and defaults to `100`. TokenReview has its own settings.
+
+The `telepresence_kube_client_rate_limit_failures_total` Prometheus counter
+tracks failed local waits on the shared Kubernetes client. Its `reason`
+label is `would_exceed_deadline`, `canceled`, or `other`. Successful waits
+and HTTP responses, including HTTP 429, do not increment it.
+
 ### Experimental cached sidecar checks
 
 The traffic-manager setting `CACHED_POD_CHECKS` defaults to `false`. When
