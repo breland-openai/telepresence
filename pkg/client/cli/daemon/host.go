@@ -55,7 +55,7 @@ func readOpenHostInfo(f dos.File, path string) (*HostInfo, error) {
 	if err = json.Unmarshal(data, &info); err != nil {
 		return nil, fmt.Errorf("unable to parse host daemon info %s: %w", path, err)
 	}
-	if info.DaemonPort == 0 || info.InDocker() {
+	if info.InDocker() || (info.DaemonPort == 0 && info.HostID == "") {
 		return nil, fmt.Errorf("invalid host daemon info %s", path)
 	}
 	return &HostInfo{Info: &info, Stat: st}, nil
@@ -120,7 +120,10 @@ func (h *HostInfo) Delete(ctx context.Context) error {
 }
 
 func DialHostInfo(ctx context.Context, host *HostInfo) (*grpc.ClientConn, error) {
-	return dialDaemon(ctx, "user", host.Info.DaemonPort)
+	if host.Info.DaemonPort == 0 {
+		return nil, ErrPortNotPublished
+	}
+	return dialUserDaemon(ctx, host.Info)
 }
 
 // LockHost holds the same inode across host launches and connection commits.

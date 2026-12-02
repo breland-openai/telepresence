@@ -161,6 +161,17 @@ func TestPublishPort_RootInfo(t *testing.T) {
 	assert.Equal(t, uint16(4321), loaded.DaemonPort)
 }
 
+func TestPublishHostPortPreservesReplacementReservation(t *testing.T) {
+	ctx, _ := cacheCtx(t)
+	il := daemon.NewUserInfoLoader(ctx)
+	info := &daemon.Info{HostID: "second"}
+	require.NoError(t, il.SaveInfo(info, daemon.InfoFileName))
+	require.ErrorContains(t, il.PublishHostPort(daemon.InfoFileName, 4321, "first"), "ownership changed")
+	loaded, err := il.LoadInfo(daemon.InfoFileName)
+	require.NoError(t, err)
+	require.Equal(t, info, loaded)
+}
+
 func TestPublishPort_NeverCreatesOrFollows(t *testing.T) {
 	ctx, dir := cacheCtx(t)
 	il := daemon.NewRootInfoLoader(ctx, false)

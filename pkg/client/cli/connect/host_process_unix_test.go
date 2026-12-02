@@ -17,13 +17,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/telepresenceio/telepresence/rpc/v2/connector"
 	daemonRPC "github.com/telepresenceio/telepresence/rpc/v2/daemon"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/cli/ann"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/cli/daemon"
+	"github.com/telepresenceio/telepresence/v2/pkg/grpc/server"
 	"github.com/telepresenceio/telepresence/v2/pkg/shellquote"
 )
 
@@ -52,19 +52,29 @@ func TestHostProcess(t *testing.T) {
 	require.Less(t, address+1, len(args))
 	ln, err := net.Listen("tcp", args[address+1])
 	require.NoError(t, err)
+	infoFile := slices.Index(args, "--info-file")
+	require.GreaterOrEqual(t, infoFile, 0)
+	require.Less(t, infoFile+1, len(args))
+	hostID := slices.Index(args, "--host-id")
+	require.GreaterOrEqual(t, hostID, 0)
+	require.Less(t, hostID+1, len(args))
+	ctx := hostTestContext(dir, wrapper)
+	token, err := daemon.LoadUserDaemonToken(ctx, args[infoFile+1])
+	require.NoError(t, err)
+	require.NoError(t, daemon.NewUserInfoLoader(ctx).PublishHostPort(args[infoFile+1], ln.Addr().(*net.TCPAddr).AddrPort().Port(), args[hostID+1]))
 	marker, err := os.OpenFile(filepath.Join(dir, "launches"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	require.NoError(t, err)
 	_, err = fmt.Fprintln(marker, os.Getpid())
 	require.NoError(t, err)
 	require.NoError(t, marker.Close())
-	server := grpc.NewServer()
+	grpcServer := server.NewWithAuth(ctx, server.TokenInterceptors(token, connector.Connector_Version_FullMethodName))
 	service := &hostTestConnector{exe: wrapper, root: &daemonRPC.DaemonStatus{}, onConnect: hostProcessConnectGate(dir)}
 	service.onQuit = func() {
 		time.Sleep(30 * time.Millisecond)
-		server.Stop()
+		grpcServer.Stop()
 	}
-	connector.RegisterConnectorServer(server, service)
-	require.NoError(t, server.Serve(ln))
+	connector.RegisterConnectorServer(grpcServer, service)
+	require.NoError(t, grpcServer.Serve(ln))
 }
 
 func hostProcessConnectGate(dir string) func() {

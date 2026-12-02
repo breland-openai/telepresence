@@ -479,16 +479,19 @@ func TestHostCannotOverwriteOrDeleteChangedOwner(t *testing.T) {
 	require.Equal(t, "winner", after.Info.Name)
 }
 
-func TestHostStaleRequiresHardRefusalAndUnchangedHeartbeat(t *testing.T) {
+func TestHostStaleRequiresAbsentListenerAndUnchangedHeartbeat(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		fresh     bool
-		advance   bool
-		initial   error
-		wantStale bool
+		name        string
+		fresh       bool
+		advance     bool
+		unpublished bool
+		initial     error
+		wantStale   bool
 	}{
 		{name: "dead", wantStale: true},
 		{name: "fresh-start", fresh: true},
+		{name: "abandoned-launch", unpublished: true, wantStale: true},
+		{name: "pending-launch", unpublished: true, fresh: true},
 		{name: "timeout", initial: context.DeadlineExceeded},
 		{name: "permission", initial: os.ErrPermission},
 		{name: "heartbeat-advanced", advance: true},
@@ -500,6 +503,9 @@ func TestHostStaleRequiresHardRefusalAndUnchangedHeartbeat(t *testing.T) {
 			require.NoError(t, err)
 			port := uint16(ln.Addr().(*net.TCPAddr).Port)
 			require.NoError(t, ln.Close())
+			if tc.unpublished {
+				port = 0
+			}
 			hostTestSave(t, ctx, "old", port)
 			path := filepath.Join(dir, "userd", daemon.InfoFileName)
 			if !tc.fresh {

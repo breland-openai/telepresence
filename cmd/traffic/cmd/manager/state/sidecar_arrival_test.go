@@ -754,6 +754,7 @@ func TestRemoveReplacedInterceptDispatchesPublishedRestoredConfiguration(t *test
 			require.NoError(t, watcher.StartWatchers(ctx))
 			watcher.Store(configured)
 			ctx = mutator.WithMap(ctx, watcher)
+			ctx = managerutil.WithResolvedAgentImageRetriever(ctx, managerutil.ImageFromEnv(configured.AgentImage))
 			factory := informer.GetK8sFactory(ctx, "testing")
 			require.NoError(t, factory.Apps().V1().StatefulSets().Informer().GetStore().Add(work.DeepCopy()))
 			require.NoError(t, factory.Core().V1().Pods().Informer().GetStore().Add(pod.DeepCopy()))
@@ -768,7 +769,7 @@ func TestRemoveReplacedInterceptDispatchesPublishedRestoredConfiguration(t *test
 			s := &State{backgroundCtx: ctx, intercepts: cache.NewMap[string, *Intercept](interceptEqual, time.Millisecond)}
 			require.NoError(t, s.RestoreIntercepts(ctx, []*rpc.InterceptInfo{{Id: "replaced", ClientSession: &rpc.SessionInfo{SessionId: "client"}, Spec: &rpc.InterceptSpec{
 				Name: "replace", Agent: work.Name, Namespace: work.Namespace, WorkloadKind: string(k8sapi.StatefulSetKind),
-				ContainerName: "echo", ServiceName: "app", PortIdentifier: "80", NoDefaultPort: tc.noDefault, Replace: true,
+				ContainerName: "echo", Mechanism: "tcp", ServiceName: "app", PortIdentifier: "80", NoDefaultPort: tc.noDefault, Replace: true,
 			}}}, time.Now()))
 			s.RemoveIntercept("replaced")
 			_, exists := s.intercepts.Load("replaced")

@@ -336,10 +336,11 @@ func internalRun(c context.Context, flags *pflag.FlagSet) error {
 
 	daemonAddress := grpcListener.Addr().(interface{ AddrPort() netip.AddrPort }).AddrPort()
 	clog.Debugf(c, "Listener opened on %s", grpcListener.Addr())
+	hostID, _ := flags.GetString(hostIDFlag)
 
 	// A daemon that was told to choose its own port announces it in the info file once it listens.
 	if infoFile, _ := flags.GetString(infoFileFlag); infoFile != "" && daemon.IsEphemeralAddress(addrStr) {
-		if err = daemon.NewUserInfoLoader(c).PublishPort(infoFile, daemonAddress.Port()); err != nil {
+		if err = daemon.NewUserInfoLoader(c).PublishHostPort(infoFile, daemonAddress.Port(), hostID); err != nil {
 			return err
 		}
 	}
@@ -375,7 +376,7 @@ func internalRun(c context.Context, flags *pflag.FlagSet) error {
 
 	s.rootSessionInProc = rootSessionInProc
 	s.daemonAddress = daemonAddress
-	s.hostID, _ = flags.GetString(hostIDFlag)
+	s.hostID = hostID
 	if tp, err := flags.GetUint16(teleroutePortFlag); err == nil && tp > 0 {
 		clog.Debugf(c, "Using teleroute %d", tp)
 		s.teleroutePort = tp

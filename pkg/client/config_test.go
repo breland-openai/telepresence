@@ -592,6 +592,7 @@ func TestLoadConfig_PinnedFileSkipsSystemConfig(t *testing.T) {
 
 func Test_ConfigMarshalYAML(t *testing.T) {
 	ctx := testutil.NewContext(t, true)
+	ctx = filelocation.WithAppSystemConfigDir(ctx, t.TempDir())
 	env, err := LoadEnv()
 	require.NoError(t, err)
 	ctx = WithEnv(ctx, &env)
