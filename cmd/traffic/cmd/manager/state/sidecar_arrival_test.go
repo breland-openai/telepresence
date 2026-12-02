@@ -41,9 +41,15 @@ const sidecarArrivalImage = "registry.example/tel2:2.99.0"
 
 type sidecarArrivalMap struct {
 	mutator.Map
-	attempts      chan struct{}
-	drops         atomic.Int32
-	evictionError error
+	attempts        chan struct{}
+	drops           atomic.Int32
+	removalRollouts atomic.Int32
+	evictionError   error
+}
+
+func (m *sidecarArrivalMap) EvictPodsWithAgentConfig(context.Context, k8sapi.Workload) error {
+	m.removalRollouts.Add(1)
+	return nil
 }
 
 func (m *sidecarArrivalMap) EvictPodsWithAgentConfigMismatch(context.Context, k8sapi.Workload, *agentconfig.Sidecar) error {
@@ -525,6 +531,7 @@ func TestEnsureSidecarAllIdenticalWaitersFailAndDropConfigurationOnce(t *testing
 	require.Error(t, got.err)
 	assert.Nil(t, f.watcher.Get("app", "testing"))
 	assert.EqualValues(t, 1, f.watcher.drops.Load())
+	assert.EqualValues(t, 1, f.watcher.removalRollouts.Load())
 	sidecarWaitsRetired(t, f.state)
 }
 

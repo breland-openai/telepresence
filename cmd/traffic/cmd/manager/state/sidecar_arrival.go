@@ -253,7 +253,9 @@ func (s *State) dropAgentConfig(ctx context.Context, wl k8sapi.Workload, expecte
 	if wl.GetUID() == "" {
 		return
 	}
-	_, err := mutator.GetMap(ctx).Update(wl.GetName(), wl.GetNamespace(), func(current *agentconfig.Sidecar) (*agentconfig.Sidecar, error) {
+	mm := mutator.GetMap(ctx)
+	dropped := false
+	_, err := mm.Update(wl.GetName(), wl.GetNamespace(), func(current *agentconfig.Sidecar) (*agentconfig.Sidecar, error) {
 		if current == nil {
 			return nil, nil
 		}
@@ -274,9 +276,16 @@ func (s *State) dropAgentConfig(ctx context.Context, wl k8sapi.Workload, expecte
 		if live.GetUID() != wl.GetUID() {
 			return current, nil
 		}
+		dropped = true
 		return nil, nil
 	})
 	if err != nil {
 		clog.Warnf(ctx, "Keeping traffic-agent configuration after a failed agent wait for %s: %v", wl, err)
+		return
+	}
+	if dropped {
+		if err := mm.EvictPodsWithAgentConfig(ctx, wl); err != nil {
+			clog.Errorf(ctx, "failed to request removal of agents from %s: %v", wl, err)
+		}
 	}
 }
