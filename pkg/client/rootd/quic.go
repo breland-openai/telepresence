@@ -6,7 +6,9 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/telepresenceio/clog"
 	"github.com/telepresenceio/telepresence/rpc/v2/manager"
 	"github.com/telepresenceio/telepresence/v2/pkg/tunnel"
+	"github.com/telepresenceio/telepresence/v2/pkg/types"
 	"github.com/telepresenceio/telepresence/v2/pkg/usg"
 )
 
@@ -151,7 +154,26 @@ func (s *session) startQuicTunnel(ctx context.Context) {
 // agent QUIC connections resolve it as their preferred forwarder candidate (see
 // SetPreferredQuicAddr). Used both for the initial dial (reason "") and for a
 // post-fallback recovery (reason "reprobe"; see reportTransport).
-func (s *session) activateQuicTunnel(ctx context.Context, conn *quic.Conn, addr, reason string) {
+func (s *session) activateQuicTunnel(ctx context.Context, conn *quic.Conn, addr, reason string) bool {
+	s.quicMu.Lock()
+	defer s.quicMu.Unlock()
+	if atomic.LoadInt32(&s.closing) != 0 || ctx.Err() != nil {
+		if conn != nil {
+			_ = conn.CloseWithError(0, "session closed")
+		}
+		return false
+	}
+	active := s.quicConn.Load()
+	// Reusing a connection must not start a second datagram reader.
+	if conn != active && conn != s.parkedQuic {
+		tunnel.StartDatagramReceiver(ctx, conn, s.datagramCounters)
+	}
+	if s.parkedQuic == conn {
+		s.parkedQuic = nil
+	}
+	if quicLive(active) && active != conn {
+		s.parkedQuic = active
+	}
 	// conn is nil only in tests exercising the reprobe bookkeeping with a scripted
 	// prober that never dials a real connection; production always calls this with the
 	// connection probeQuicTunnel just dialed.
@@ -166,15 +188,35 @@ func (s *session) activateQuicTunnel(ctx context.Context, conn *quic.Conn, addr,
 	s.quicTunnelProvider.Store(newQuicFallbackProvider(ctx, tunnel.NewQuicProvider(conn), func() tunnel.Provider {
 		return tunnel.ManagerProvider(s.managerClient())
 	}, conn, s.onQuicFallback(ctx)))
-	// The receive loop this starts is scoped to conn, not to the session: it exits on
-	// its own once conn stops yielding datagrams, which happens both when the session
-	// ends (session.stop closes s.quicConn) and when this connection is later
-	// superseded by a reprobe (quicFallbackProvider closes it on the first tripped
-	// error). s.datagramCounters is session-scoped and accumulates across every
-	// connection activateQuicTunnel is ever called with, so the total logged at
-	// session end covers every reconnect, not just the last one.
-	tunnel.StartDatagramReceiver(ctx, conn, s.datagramCounters)
 	reportTransport(ctx, TransportQUIC, reason, resumed)
+	return true
+}
+
+func quicLive(c *quic.Conn) bool { return c != nil && c.Context().Err() == nil }
+
+// Keepalives bypass flow control. Only a real StreamOK proves the manager
+// can send stream data again. An empty UDP tunnel to the manager's loopback
+// sends no application packet. Port zero on the source cannot match a VIF flow.
+func (s *session) canOpenQuicTunnel(ctx context.Context, c *quic.Conn) bool {
+	ctx, cancel := context.WithTimeout(ctx, quicDialTimeout)
+	defer cancel()
+	qs, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		return false
+	}
+	defer qs.CancelRead(0)
+	id := tunnel.NewConnID(types.ProtoUDP, netip.AddrPortFrom(netip.IPv4Unspecified(), 0), netip.MustParseAddrPort("127.0.0.1:9"))
+	_, err = tunnel.NewClientStream(ctx, tunnel.TunToClient, tunnel.NewQuicClientStream(c, qs), id, tunnel.SessionID(s.session.SessionId), 0, quicDialTimeout)
+	if err != nil {
+		qs.CancelWrite(0)
+		return false
+	}
+	// Let the manager finish its DialOK before releasing the receive side.
+	_ = qs.Close()
+	deadline, _ := ctx.Deadline()
+	_ = qs.SetReadDeadline(deadline)
+	_, _ = io.Copy(io.Discard, qs)
+	return true
 }
 
 // onQuicFallback returns the callback installed on a freshly activated
@@ -208,11 +250,23 @@ type quicReprober func(ctx context.Context) (conn *quic.Conn, addr string, err e
 // succeeded, so a caller retrying on an interval can call this on every tick without
 // tracking trip state itself.
 func (s *session) attemptReprobe(ctx context.Context, probe quicReprober) bool {
-	conn, addr, err := probe(ctx)
-	if err != nil {
+	// When both connections have stalled, stay on gRPC until one can
+	// complete setup again. Never evict a stream that an app may resume.
+	s.quicMu.Lock()
+	active, parked := s.quicConn.Load(), s.parkedQuic
+	s.quicMu.Unlock()
+	if quicLive(active) && quicLive(parked) {
+		for _, c := range []*quic.Conn{parked, active} {
+			if s.canOpenQuicTunnel(ctx, c) {
+				return s.activateQuicTunnel(ctx, c, c.RemoteAddr().String(), "reuse")
+			}
+		}
 		return false
 	}
-	s.activateQuicTunnel(ctx, conn, addr, "reprobe")
+	conn, addr, err := probe(ctx)
+	if err != nil || !s.activateQuicTunnel(ctx, conn, addr, "reprobe") {
+		return false
+	}
 	if s.agentClients != nil {
 		s.agentClients.ResetQuicEndpoint()
 	}
@@ -235,6 +289,14 @@ func (s *session) quicReprobeLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-s.quicReprobeTrigger:
+		}
+		// Try a spare immediately. If both connections have stalled, keep
+		// new traffic on gRPC for the normal backoff before trying either again.
+		s.quicMu.Lock()
+		spareAvailable := quicLive(s.quicConn.Load()) && !quicLive(s.parkedQuic)
+		s.quicMu.Unlock()
+		if spareAvailable && s.attemptReprobe(ctx, probe) {
+			continue
 		}
 		ticker := time.NewTicker(quicReprobeInterval)
 		for recovered := false; !recovered; {
@@ -377,16 +439,9 @@ type quicConnCloser interface {
 	CloseWithError(quic.ApplicationErrorCode, string) error
 }
 
-// quicFallbackProvider is a tunnel.Provider that serves calls from a QUIC provider
-// while healthy. The first error from the QUIC provider's Tunnel() atomically switches
-// the provider to a gRPC fallback: the failed call is retried against the fallback and
-// every later call goes straight to it, for as long as this particular
-// quicFallbackProvider instance is the one installed on session.quicTunnelProvider. A
-// tripped instance never un-trips itself; recovery is external -- onFallback (see
-// session.onQuicFallback) wakes quicReprobeLoop, which retries the dial and, on
-// success, installs a brand new quicFallbackProvider via
-// session.quicTunnelProvider.Store, leaving this tripped instance to be garbage
-// collected along with whatever streams were already using its fallback.
+// quicFallbackProvider routes new flows to gRPC once its connection fails
+// or a StreamOK times out. A setup timeout leaves established flows intact.
+// Only a failure before sending StreamInfo can fall back for the same call.
 type quicFallbackProvider struct {
 	logCtx     context.Context
 	quic       tunnel.Provider
@@ -397,7 +452,7 @@ type quicFallbackProvider struct {
 }
 
 // newQuicFallbackProvider wraps quicP with a fallback to a provider obtained from
-// fallback once quicP.Tunnel() first fails; see quicFallbackProvider's doc for how a
+// fallback on connection failure; see quicFallbackProvider's doc for how a
 // tripped instance is recovered from. onFallback, if non-nil, is invoked
 // exactly once at that point (guarded by the same dead-flag CAS that decides whether
 // to close conn and log), so callers can use it to update observable state without
@@ -412,11 +467,26 @@ func newQuicFallbackProvider(logCtx context.Context, quicP tunnel.Provider, fall
 	}
 }
 
+// A queued StreamOK can be blocked by an unrelated unread response. Route
+// only new flows elsewhere. The manager may have already dialed this one.
+func (p *quicFallbackProvider) stalled(ctx context.Context, id tunnel.ConnID) {
+	if p.dead.CompareAndSwap(false, true) {
+		clog.Warnf(ctx, "QUIC tunnel setup timed out for %s, moving new streams off this connection", id)
+		if p.onFallback != nil {
+			p.onFallback()
+		}
+	}
+}
+
 func (p *quicFallbackProvider) Tunnel(ctx context.Context, opts ...grpc.CallOption) (tunnel.GRPCClientStream, error) {
 	if p.dead.Load() {
 		return p.fallback().Tunnel(ctx, opts...)
 	}
-	st, err := p.quic.Tunnel(ctx, opts...)
+	// Opening a QUIC stream can wait for peer stream credit. No request has
+	// been sent yet, so this one flow can use gRPC without disturbing its peers.
+	openCtx, cancel := context.WithTimeout(ctx, quicDialTimeout)
+	st, err := p.quic.Tunnel(openCtx, opts...)
+	cancel()
 	if err == nil {
 		return st, nil
 	}
@@ -424,6 +494,9 @@ func (p *quicFallbackProvider) Tunnel(ctx context.Context, opts ...grpc.CallOpti
 		// The caller gave up on this stream; that says nothing about the health of
 		// the QUIC path, so it must not trigger the permanent fallback.
 		return nil, err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return p.fallback().Tunnel(ctx, opts...)
 	}
 	if p.dead.CompareAndSwap(false, true) {
 		clog.Warnf(p.logCtx, "QUIC tunnel transport failed, falling back to port-forwarded gRPC: %v", err)
