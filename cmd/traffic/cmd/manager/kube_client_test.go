@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/rest"
+
+	"github.com/telepresenceio/telepresence/v2/cmd/traffic/cmd/manager/managerutil"
 )
 
 func TestKubeClientRateLimitFailures(t *testing.T) {
@@ -45,6 +47,7 @@ func TestKubeClientRateLimitFailures(t *testing.T) {
 	defer cancel()
 	err = get(deadline, client.CoreV1().RESTClient())
 	require.ErrorContains(t, err, "client rate limiter Wait returned an error: rate: Wait(n=1) would exceed context deadline")
+	require.True(t, managerutil.IsKubeRateLimitDeadline(err))
 	require.NoError(t, deadline.Err())
 
 	canceled, cancel := context.WithCancel(t.Context())
