@@ -279,7 +279,8 @@ func ManagerHost(managerNamespace, clusterDomain string) string {
 	if clusterDomain == "" || strings.Contains(managerNamespace, ".") {
 		return host
 	}
-	return host + ".svc." + clusterDomain
+	// An absolute name avoids appending the pod's DNS search domains under ndots.
+	return host + ".svc." + clusterDomain + "."
 }
 
 func (cfg *GeneratorConfig) appendAgentContainerConfigs(

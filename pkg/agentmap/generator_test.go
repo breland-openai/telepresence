@@ -87,11 +87,13 @@ func deploymentWithInactivePort(port string) k8sapi.Workload {
 	})
 }
 
-func TestManagerHostUsesClusterDomain(t *testing.T) {
-	got := ManagerHost("traffic", "cluster.local.")
-	want := "traffic-manager.traffic.svc.cluster.local"
-	if got != want {
-		t.Fatalf("ManagerHost() = %q, want %q", got, want)
+func TestManagerHostUsesAbsoluteClusterDomain(t *testing.T) {
+	for _, domain := range []string{"cluster.local", "cluster.local."} {
+		got := ManagerHost("traffic", domain)
+		want := "traffic-manager.traffic.svc.cluster.local."
+		if got != want {
+			t.Errorf("ManagerHost(traffic, %q) = %q, want %q", domain, got, want)
+		}
 	}
 }
 
