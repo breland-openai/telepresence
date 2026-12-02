@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"context"
 	"io"
 	"net/netip"
 	"sync"
@@ -442,7 +443,8 @@ func (m *revealingMap) reveal(podID types.UID) {
 // whose upsert they skipped while its pod was hidden once the pod is revealed.
 func TestWatchAgentPods_RevealedAgentDelivered(t *testing.T) {
 	clientfeaturestesting.SetFeatureDuringTest(t, clientfeatures.WatchListClient, false)
-	ctx := testutil.NewContext(t, true)
+	ctx, cancel := context.WithTimeout(testutil.NewContext(t, true), 10*time.Second)
+	defer cancel()
 	req := require.New(t)
 
 	testClients := testdata.GetTestClients(t)
@@ -459,16 +461,16 @@ func TestWatchAgentPods_RevealedAgentDelivered(t *testing.T) {
 	aliceSess, err := client.ArriveAsClient(ctx, testClients["alice"])
 	req.NoError(err)
 
+	hiddenAgent := proto.Clone(testAgents["hello"]).(*rpc.AgentInfo)
+	hiddenAgent.PodUid = "hidden-pod-uid"
+	hiddenAgent.PodIp = "10.1.2.7"
+	restoreTestAgents(svcCtx, mgr, hiddenAgent)
+	rm.hide(types.UID(hiddenAgent.PodUid))
+
 	wse, err := client.WatchSessionEvents(ctx, &rpc.SessionEventsRequest{Session: aliceSess})
 	req.NoError(err)
 	wpd, err := client.WatchAgentPodsDelta(ctx, aliceSess)
 	req.NoError(err)
-
-	hiddenAgent := proto.Clone(testAgents["hello"]).(*rpc.AgentInfo)
-	hiddenAgent.PodUid = "hidden-pod-uid"
-	hiddenAgent.PodIp = "10.1.2.7"
-	rm.hide(types.UID(hiddenAgent.PodUid))
-	restoreTestAgents(svcCtx, mgr, hiddenAgent)
 
 	sentinel := proto.Clone(testAgents["demo1"]).(*rpc.AgentInfo)
 	sentinel.PodIp = "10.1.2.6"
