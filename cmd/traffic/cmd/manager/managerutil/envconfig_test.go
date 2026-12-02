@@ -61,6 +61,8 @@ func TestEnvconfig(t *testing.T) {
 		PodCidrStrategy:              "auto",
 		PodIp:                        netip.AddrFrom4([4]byte{203, 0, 113, 18}),
 		ServerPort:                   8081,
+		KubeAPIQPS:                   50,
+		KubeAPIBurst:                 100,
 		EnabledWorkloadKinds:         []k8sapi.Kind{k8sapi.DeploymentKind, k8sapi.StatefulSetKind, k8sapi.ReplicaSetKind, k8sapi.RolloutKind},
 		MaxNamespaceSpecificWatchers: 10,
 		AgentInitContainerEnabled:    true,
@@ -98,6 +100,8 @@ func TestEnvconfig(t *testing.T) {
 		},
 		"token reviews": {
 			Input: map[string]string{
+				"KUBE_API_QPS":                "100.5",
+				"KUBE_API_BURST":              "200",
 				"TOKEN_REVIEW_QPS":            "75.5",
 				"TOKEN_REVIEW_BURST":          "125",
 				"TOKEN_REVIEW_MAX_CONCURRENT": "80",
@@ -105,6 +109,8 @@ func TestEnvconfig(t *testing.T) {
 				"TOKEN_REVIEW_MAX_WAIT":       "750ms",
 			},
 			Output: func(e *managerutil.Env) {
+				e.KubeAPIQPS = 100.5
+				e.KubeAPIBurst = 200
 				e.InternalTokenReview = auth.InternalReviewLimits{
 					QPS: 75.5, Burst: 125, MaxConcurrent: 80, MaxWaiting: 120, MaxWait: 750 * time.Millisecond,
 				}
@@ -387,5 +393,25 @@ func TestInvalidInternalTokenReviewLimits(t *testing.T) {
 			})
 			require.ErrorContains(t, err, key)
 		})
+	}
+}
+
+func TestInvalidKubeAPILimits(t *testing.T) {
+	for key, values := range map[string][]string{
+		"KUBE_API_QPS":   {"", "0", "-1", "NaN", "+Inf", "1e100", "100 QPS"},
+		"KUBE_API_BURST": {"", "0", "-1", "1.5", "100000000000000000000"},
+	} {
+		for _, value := range values {
+			t.Run(key+"="+value, func(t *testing.T) {
+				ctx, err := managerutil.LoadEnv(t.Context(), map[string]string{
+					"REGISTRY":    "ghcr.io/telepresenceio",
+					"LOG_LEVEL":   "info",
+					"SERVER_PORT": "8081",
+					key:           value,
+				})
+				require.Error(t, err)
+				require.Equal(t, t.Context(), ctx)
+			})
+		}
 	}
 }

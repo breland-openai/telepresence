@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net/netip"
+	"os"
 	"reflect"
 	"strings"
 	"time"
@@ -42,6 +43,8 @@ type Env struct {
 	ServerPort                uint16 `required:"true"`
 	PrometheusPort            uint16
 	PrometheusDropClientLabel bool
+	KubeAPIQPS                float32 `env:"KUBE_API_QPS"`
+	KubeAPIBurst              int     `env:"KUBE_API_BURST"`
 	// MutatorWebhookPort is the port the webhook server (or, for a
 	// node-agent-only install with the injector disabled, the plain-HTTP
 	// /uninstall-only server) listens on. The chart only sets
@@ -300,8 +303,25 @@ func (e *Env) QualifiedAgentImage() string {
 
 type envKey struct{}
 
+const (
+	defaultKubeAPIQPS   = 50
+	defaultKubeAPIBurst = 100
+)
+
 func LoadEnv(ctx context.Context, envMap map[string]string) (context.Context, error) {
-	envStruct := &Env{InternalTokenReview: auth.DefaultInternalReviewLimits()}
+	if envMap == nil {
+		envMap = env.ToMap(os.Environ())
+	}
+	for _, name := range []string{"KUBE_API_QPS", "KUBE_API_BURST"} {
+		if value, present := envMap[name]; present && value == "" {
+			return ctx, fmt.Errorf("%s must not be empty", name)
+		}
+	}
+	envStruct := &Env{
+		KubeAPIQPS:          defaultKubeAPIQPS,
+		KubeAPIBurst:        defaultKubeAPIBurst,
+		InternalTokenReview: auth.DefaultInternalReviewLimits(),
+	}
 	err := env.ParseWithOptions(envStruct, env.Options{
 		Environment:           envMap,
 		DefaultValueTagName:   "default",
@@ -360,6 +380,8 @@ func LoadEnv(ctx context.Context, envMap map[string]string) (context.Context, er
 		name  string
 		valid bool
 	}{
+		{"KUBE_API_QPS", envStruct.KubeAPIQPS > 0 && !math.IsInf(float64(envStruct.KubeAPIQPS), 0)},
+		{"KUBE_API_BURST", envStruct.KubeAPIBurst > 0},
 		{"TOKEN_REVIEW_QPS", limits.QPS > 0 && !math.IsInf(float64(limits.QPS), 0)},
 		{"TOKEN_REVIEW_BURST", limits.Burst > 0},
 		{"TOKEN_REVIEW_MAX_CONCURRENT", limits.MaxConcurrent > 0},
@@ -371,6 +393,18 @@ func LoadEnv(ctx context.Context, envMap map[string]string) (context.Context, er
 		}
 	}
 	return WithEnv(ctx, envStruct), nil
+}
+
+// KubeAPILimits supplies defaults for a programmatically constructed Env.
+func (e *Env) KubeAPILimits() (float32, int) {
+	qps, burst := e.KubeAPIQPS, e.KubeAPIBurst
+	if qps == 0 {
+		qps = defaultKubeAPIQPS
+	}
+	if burst == 0 {
+		burst = defaultKubeAPIBurst
+	}
+	return qps, burst
 }
 
 // InternalTokenReviewLimits also supplies defaults for a programmatically constructed Env.
