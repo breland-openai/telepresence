@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -308,4 +310,126 @@ func TestIsPeerClosed(t *testing.T) {
 	assert.False(t, IsPeerClosed(&quic.StreamError{StreamID: 4, ErrorCode: 0, Remote: false}))
 	assert.False(t, IsPeerClosed(&quic.StreamError{StreamID: 4, ErrorCode: 1, Remote: true}))
 	assert.False(t, IsPeerClosed(errors.New("other")))
+}
+
+func TestQuicDrainsResponseWhenAppCloses(t *testing.T) {
+	ctx, cancel := testContext(t, 5*time.Second)
+	defer cancel()
+	ln, err := quic.ListenAddr("127.0.0.1:0", generateQuicTLSConfig(t), nil)
+	require.NoError(t, err)
+	defer ln.Close()
+	c, err := quic.DialAddr(ctx, ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{QuicALPN}}, &quic.Config{MaxStreamReceiveWindow: 512 << 10})
+	require.NoError(t, err)
+	defer func() { _ = c.CloseWithError(0, "") }()
+	peer, err := ln.Accept(ctx)
+	require.NoError(t, err)
+	raw, err := NewQuicProvider(c).Tunnel(ctx)
+	require.NoError(t, err)
+	app, local := net.Pipe()
+	defer app.Close()
+	defer local.Close()
+	require.NoError(t, app.SetDeadline(time.Now().Add(4*time.Second)))
+	done := make(chan error, 1)
+	go func() {
+		id := NewConnID(types.ProtoTCP, netip.MustParseAddrPort("127.0.0.1:1001"), netip.MustParseAddrPort("127.0.0.1:8080"))
+		s, err := NewClientStream(ctx, TunToClient, raw, id, "test", 0, 0)
+		if err != nil {
+			done <- err
+			return
+		}
+		child, stop := context.WithCancel(ctx)
+		ep := NewConnEndpoint(s, local, stop, nil, nil)
+		ep.Start(child)
+		<-ep.Done()
+		done <- nil
+	}()
+	qs, err := peer.AcceptStream(ctx)
+	require.NoError(t, err)
+	s, err := NewServerStream(ctx, ClientToManager, NewQuicServerStream(peer, qs))
+	require.NoError(t, err)
+	require.NoError(t, s.Send(ctx, NewMessage(Normal, []byte("response"))))
+	// net.Pipe blocks the local write until the app reads the rest or closes.
+	_, err = io.ReadFull(app, make([]byte, 1))
+	require.NoError(t, err)
+	require.NoError(t, app.Close())
+	// Send more than the stream window and the reader queue can hold. The
+	// receiver must keep reading even after the local writer has failed.
+	require.NoError(t, qs.SetWriteDeadline(time.Now().Add(3*time.Second)))
+	chunk := NewMessage(Normal, make([]byte, 16<<10))
+	for i := 0; i < 128; i++ {
+		require.NoError(t, s.Send(ctx, chunk))
+	}
+	require.NoError(t, s.CloseSend(ctx))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("endpoint did not finish")
+	}
+}
+
+// A peer can read StreamInfo and leave the connection alive without replying.
+func TestQuicInitialStreamTimeout(t *testing.T) {
+	ctx, cancel := testContext(t, 10*time.Second)
+	defer cancel()
+	ln, err := quic.ListenAddr("127.0.0.1:0", generateQuicTLSConfig(t), &quic.Config{MaxIncomingStreams: 1})
+	require.NoError(t, err)
+	defer ln.Close()
+	conn, err := quic.DialAddr(ctx, ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{QuicALPN}}, nil)
+	require.NoError(t, err)
+	defer func() { _ = conn.CloseWithError(0, "") }()
+	peer, err := ln.Accept(ctx)
+	require.NoError(t, err)
+	id := NewConnID(types.ProtoTCP, netip.MustParseAddrPort("127.0.0.1:1001"), netip.MustParseAddrPort("192.0.2.1:8081"))
+	for _, test := range []string{"timeout", "cancel", "healthy"} {
+		t.Run(test, func(t *testing.T) {
+			setup, stop := context.WithCancel(ctx)
+			defer stop()
+			raw, err := NewQuicProvider(conn).Tunnel(setup)
+			require.NoError(t, err)
+			budget := 250 * time.Millisecond
+			if test == "cancel" {
+				budget = 0 // Only caller cancellation can end this handshake.
+			}
+			result := make(chan error, 1)
+			go func() {
+				s, err := NewClientStream(setup, ClientToManager, raw, id, "session", 0, budget)
+				if err == nil {
+					_, err = s.Receive(ctx)
+				}
+				result <- err
+			}()
+			incoming, err := peer.AcceptStream(ctx)
+			require.NoError(t, err)
+			// Match the manager: release both directions when this handler returns.
+			defer incoming.CancelRead(0)
+			defer func() { _ = incoming.Close() }()
+			server := NewQuicServerStream(peer, incoming)
+			if test == "healthy" {
+				s, err := NewServerStream(ctx, ManagerToClient, server)
+				require.NoError(t, err)
+				time.Sleep(2 * budget)
+				require.NoError(t, s.Send(ctx, NewMessage(Normal, []byte("ok"))))
+			} else {
+				_, err = server.Recv()
+				require.NoError(t, err)
+				if test == "cancel" {
+					stop()
+				}
+			}
+			select {
+			case err := <-result:
+				switch test {
+				case "healthy":
+					require.NoError(t, err)
+				case "timeout":
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				case "cancel":
+					require.ErrorIs(t, err, context.Canceled)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("stream setup did not finish")
+			}
+		})
+	}
 }

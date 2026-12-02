@@ -210,6 +210,13 @@ func (s *session) openTunnelStream(c context.Context, tp tunnel.Provider, id tun
 	tc := client.GetConfig(c).Timeouts()
 	cs, err := tunnel.NewClientStream(c, tunnel.TunToClient, ct, id, tunnel.SessionID(s.session.SessionId),
 		tc.Get(client.TimeoutRoundtripLatency), tc.Get(client.TimeoutEndpointDial))
+	if errors.Is(err, context.DeadlineExceeded) && c.Err() == nil {
+		if p, ok := tp.(*quicFallbackProvider); ok {
+			if q, ok := ct.(tunnel.DatagramCapable); ok && q.Conn() == p.conn {
+				p.stalled(c, id)
+			}
+		}
+	}
 	if readStatusOnEOF && errors.Is(err, io.EOF) {
 		// gRPC can return only EOF from Send when the server closed before the
 		// handshake. Recv reveals the actual status, if any, so an explicit

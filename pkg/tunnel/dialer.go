@@ -428,16 +428,32 @@ func handleControl(ctx context.Context, h streamReader, cm Message) {
 	}
 }
 
+func clientTCPReceiver(s Stream) RecvCloser {
+	cs, ok := s.(*clientStream)
+	if !ok || s.ID().Protocol() != types.ProtoTCP {
+		return nil
+	}
+	rc, _ := cs.grpcStream.(RecvCloser)
+	return rc
+}
+
 func readLoop(ctx context.Context, tag Tag, h streamReader, idle <-chan time.Time, trafficProbe *CounterProbe) {
+	var draining RecvCloser
 	var endReason string
 	endLevel := clog.LevelTrace
 	id := h.getStream().ID()
 	defer func() {
+		if draining != nil {
+			draining.CloseRecv()
+		}
 		h.startDisconnect(ctx, endReason, true)
 		clog.Logf(ctx, endLevel, "<- %s %s stream-to-conn loop ended because %s", tag, id, endReason)
 	}()
 
-	incoming, errCh := ReadLoop(ctx, h.getStream(), trafficProbe)
+	// Unblock a reader waiting to enqueue a message when its consumer exits.
+	readCtx, cancelRead := context.WithCancel(ctx)
+	defer cancelRead()
+	incoming, errCh := ReadLoop(readCtx, h.getStream(), trafficProbe)
 	clog.Tracef(ctx, "<- %s %s stream-to-conn loop started", tag, id)
 	for {
 		select {
@@ -457,6 +473,10 @@ func readLoop(ctx context.Context, tag Tag, h streamReader, idle <-chan time.Tim
 				endReason = "there was no more input"
 				return
 			}
+			// Discarded response bytes must not extend the idle timeout.
+			if draining != nil && (dg.Code() == Normal || dg.Code() == KeepAlive) {
+				continue
+			}
 			if !h.ResetIdle() {
 				endReason = "it was idle for too long"
 				return
@@ -471,8 +491,16 @@ func readLoop(ctx context.Context, tag Tag, h streamReader, idle <-chan time.Tim
 				wn, err := h.reply(payload[n:])
 				if err != nil {
 					endReason = fmt.Sprintf("a write error occurred: %v", err)
-					endLevel = slog.LevelError
-					return
+					draining = clientTCPReceiver(h.getStream())
+					if draining == nil {
+						endLevel = slog.LevelError
+						return
+					}
+					// Keep consuming the response to free connection-wide QUIC credit.
+					// STOP_SENDING here can abort an upload still queued at the manager.
+					clog.Errorf(ctx, "<- %s %s draining response after %s", tag, id, endReason)
+					h.startDisconnect(ctx, endReason, true)
+					break
 				}
 				clog.Tracef(ctx, "<- %s %s, len %d", tag, id, wn)
 				n += wn

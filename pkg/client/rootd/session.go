@@ -264,6 +264,11 @@ type session struct {
 	// recovery; read from streamCreator and stop, hence atomic.
 	quicConn atomic.Pointer[quic.Conn]
 
+	// A stalled connection may still carry valid, slow downloads. Keep at most
+	// one such connection alongside the current one. Serialize swaps with stop.
+	quicMu     sync.Mutex
+	parkedQuic *quic.Conn
+
 	// quicTunnelProvider serves manager-bound tunnel streams over QUIC while healthy,
 	// falling back to the port-forwarded gRPC connection once the installed
 	// quicFallbackProvider trips. Nil when quicConn is nil. quicReprobeLoop retries the
@@ -1860,11 +1865,16 @@ func (s *session) stop() {
 		<-cc.Done()
 	}
 
+	s.quicMu.Lock()
+	if parked := s.parkedQuic; parked != nil {
+		_ = parked.CloseWithError(0, "session closed")
+	}
 	if conn := s.quicConn.Load(); conn != nil {
 		clog.Debug(s, "Closing QUIC tunnel connection to traffic-manager")
 		clog.Infof(s, "QUIC tunnel datagram counters: %s", s.datagramCounters)
 		_ = conn.CloseWithError(0, "session closed")
 	}
+	s.quicMu.Unlock()
 
 	if s.tunVif != nil {
 		cc, cancel = context.WithTimeout(context.WithoutCancel(s), time.Second)
