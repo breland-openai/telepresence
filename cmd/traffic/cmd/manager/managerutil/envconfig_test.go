@@ -71,7 +71,7 @@ func TestEnvconfig(t *testing.T) {
 		UsageReportingEnabled:        true,
 		MutatorWebhookPort:           8443,
 		TunnelQuicAgentPort:          7787,
-		AuthenticationMode:           auth.ModeEnforcing,
+		AuthenticationMode:           auth.ModePermissive,
 		InternalTokenReview:          auth.DefaultInternalReviewLimits(),
 		AuthorizationRequiredGrant:   authz.GrantAny,
 		LogStreamChunkSize:           resource.MustParse("64Ki"),

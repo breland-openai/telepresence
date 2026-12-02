@@ -8,8 +8,8 @@ func TestValues_AuthEnforced(t *testing.T) {
 		v    *Values
 		want bool
 	}{
-		{"unset", &Values{}, true},
-		{"empty", &Values{Security: Security{Authentication: Authentication{Mode: new("")}}}, true},
+		{"unset", &Values{}, false},
+		{"empty", &Values{Security: Security{Authentication: Authentication{Mode: new("")}}}, false},
 		{"disabled", &Values{Security: Security{Authentication: Authentication{Mode: new("disabled")}}}, false},
 		{"permissive", &Values{Security: Security{Authentication: Authentication{Mode: new("permissive")}}}, false},
 		{"enforcing", &Values{Security: Security{Authentication: Authentication{Mode: new(AuthModeEnforcing)}}}, true},

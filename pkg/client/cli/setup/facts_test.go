@@ -49,8 +49,15 @@ func TestGatherFacts_Smoke(t *testing.T) {
 	stubRelease := &release.Release{
 		Name:      "traffic-manager",
 		Namespace: "ambassador",
-		Chart:     &chart.Chart{Metadata: &chart.Metadata{Version: "2.31.0"}},
-		Config:    releaseConfig,
+		Chart: &chart.Chart{
+			Metadata: &chart.Metadata{Version: "2.31.0"},
+			Values: map[string]any{
+				"security": map[string]any{
+					"authentication": map[string]any{"mode": helm.AuthModeEnforcing},
+				},
+			},
+		},
+		Config: releaseConfig,
 	}
 
 	srv := newUpdateServer(t, version.Structured.String()+"\n", http.StatusOK)
@@ -91,6 +98,8 @@ func TestGatherFacts_Smoke(t *testing.T) {
 	assert.Equal(t, VerdictYes, facts.Webhook.CanCreate.Verdict)
 	assert.Equal(t, 2, facts.Namespaces.Count)
 	assert.True(t, facts.Release.Installed)
+	assert.True(t, facts.Release.authEnforced(), "setup must detect the installed chart's default")
+	assert.Nil(t, facts.Release.Values.Security.Authentication.Mode, "the operator did not set the mode")
 	require.NotNil(t, facts.Health, "an installed release must produce health facts")
 	assert.Equal(t, VerdictNo, facts.Health.VersionSkew.Verdict, "the stub release is newer than the test client")
 

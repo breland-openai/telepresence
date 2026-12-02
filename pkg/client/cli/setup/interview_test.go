@@ -294,9 +294,20 @@ func TestInterview_EnforceAuth(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, a.EnforceAuth)
 	})
-	t.Run("installed release without a mode defaults to enforcing", func(t *testing.T) {
+	t.Run("installed release without a mode defaults to permissive", func(t *testing.T) {
 		facts := recFacts(func(f *ClusterFacts) {
 			f.Release = ReleaseFacts{Installed: true, Version: version.Structured.String(), Namespace: "ambassador", Values: &helm.Values{}}
+		})
+		a, _, err := runInterview(t, facts, "\n\n\n\n\n", Answers{}, Preset{}, false)
+		require.NoError(t, err)
+		assert.False(t, a.EnforceAuth)
+	})
+	t.Run("installed release keeps its chart's enforcing default", func(t *testing.T) {
+		facts := recFacts(func(f *ClusterFacts) {
+			f.Release = ReleaseFacts{
+				Installed: true, Version: version.Structured.String(), Namespace: "ambassador",
+				Values: &helm.Values{}, ChartAuthMode: helm.AuthModeEnforcing,
+			}
 		})
 		a, _, err := runInterview(t, facts, "\n\n\n\n\n", Answers{}, Preset{}, false)
 		require.NoError(t, err)
@@ -306,7 +317,8 @@ func TestInterview_EnforceAuth(t *testing.T) {
 		facts := recFacts(func(f *ClusterFacts) {
 			f.Release = ReleaseFacts{
 				Installed: true, Version: version.Structured.String(), Namespace: "ambassador",
-				Values: &helm.Values{Security: helm.Security{Authentication: helm.Authentication{Mode: new("permissive")}}},
+				Values:        &helm.Values{Security: helm.Security{Authentication: helm.Authentication{Mode: new("permissive")}}},
+				ChartAuthMode: helm.AuthModeEnforcing,
 			}
 		})
 		a, _, err := runInterview(t, facts, "\n\n\n\n\n", Answers{}, Preset{}, false)

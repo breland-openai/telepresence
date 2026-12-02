@@ -152,9 +152,9 @@ See [the kubeconfig documentation](../reference/config.md#manager) for more info
 
 ### Upgrading to 2.34
 
-From 2.34.0, the default of `security.authentication.mode` is `enforcing`. An installation that never set the mode
-becomes `enforcing` when `telepresence helm upgrade` upgrades it. An installation that set the mode explicitly keeps
-it. An `enforcing` traffic-manager refuses:
+The upstream chart defaults to `enforcing` as of 2.34.0. The next6 chart defaults to `permissive`. An installation
+without an explicit `security.authentication.mode` adopts the new chart's default on `telepresence helm upgrade`.
+An installation that set the mode explicitly keeps it. An `enforcing` traffic-manager refuses the following callers:
 
 - clients older than 2.31.0, which send no token,
 - users without the grant a call needs (`connections.telepresence.io` or `pods/portforward` to connect,
@@ -317,10 +317,10 @@ helm upgrade --namespace ambassador --reuse-values traffic-manager oci://ghcr.io
 ```
 
 `helm upgrade --reuse-values` keeps the values of the installed release, including the defaults of the old chart, so a
-changed chart default does not take effect. From 2.34.0 that means the mode stays as it was. Without `--reuse-values`
-and without value flags, Helm uses the new chart's defaults with the values that you supplied earlier on top, so an
-installation that never set `security.authentication.mode` becomes `enforcing`. To keep the previous mode and your
-earlier values, use `--reset-then-reuse-values --set security.authentication.mode=permissive` (Helm 3.14 or later).
+changed chart default does not take effect. Without `--reuse-values` and without value flags, Helm uses the new
+chart's defaults with the values that you supplied earlier on top. For next6 the default authentication mode is
+`permissive`. To pin a mode and keep your earlier values, use `--reset-then-reuse-values` (Helm 3.14 or later) and
+`--set security.authentication.mode` with the mode you want.
 
 If you want to upgrade (or downgrade) the Traffic Manager to a specific version, add a `--version` flag with the version
 number to the upgrade command, e.g.: `--version v2.33.4`.

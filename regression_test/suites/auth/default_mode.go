@@ -3,8 +3,7 @@ package auth
 import (
 	"strings"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/telepresenceio/telepresence/rpc/v2/manager"
 	"github.com/telepresenceio/telepresence/v2/regression_test/framework/managers"
@@ -12,7 +11,7 @@ import (
 )
 
 // AuthDefaultMode proves that a traffic-manager installed without
-// security.authentication.mode enforces authentication.
+// security.authentication.mode accepts clients authenticated by a Kubernetes proxy.
 type AuthDefaultMode struct {
 	rt.Suite
 }
@@ -21,10 +20,9 @@ func init() {
 	rt.Register(&AuthDefaultMode{}, rt.InArea("auth"), rt.NeedsManager(managers.Default))
 }
 
-// Test_UnsetModeRefusesCallWithoutToken sends ArriveAsClient to a release
-// whose values do not set the mode. The call carries no token and must be
-// refused with Unauthenticated.
-func (s *AuthDefaultMode) Test_UnsetModeRefusesCallWithoutToken() {
+// Test_UnsetModeAcceptsProxyAudienceToken uses a credential with an audience
+// meant for a proxy, which the manager's Kubernetes TokenReview cannot validate.
+func (s *AuthDefaultMode) Test_UnsetModeAcceptsProxyAudienceToken() {
 	t := s.T()
 	ctx := s.Ctx()
 	r := s.R()
@@ -36,19 +34,26 @@ func (s *AuthDefaultMode) Test_UnsetModeRefusesCallWithoutToken() {
 	mode, err := r.Kubectl(ctx, managers.ManagerNamespace, "get", "statefulset", "traffic-manager", "-o",
 		`jsonpath={.spec.template.spec.containers[*].env[?(@.name=="AUTHENTICATION_MODE")].value}`)
 	s.Require().NoError(err)
-	s.Equal("enforcing", strings.TrimSpace(mode), "the chart default must render an enforcing traffic-manager")
+	s.Equal("permissive", strings.TrimSpace(mode), "the chart default must render a permissive traffic-manager")
+
+	token, err := r.Kubectl(ctx, managers.ManagerNamespace, "create", "token", managers.TestServiceAccount,
+		"--audience", "rtest-devbox-kube-proxy")
+	s.Require().NoError(err)
+	s.Require().NotEmpty(strings.TrimSpace(token))
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+strings.TrimSpace(token))
 
 	mc, closeFn, err := rt.ManagerClient(rt.Env{Ctx: ctx, T: t, R: r}, managers.ManagerNamespace)
 	s.Require().NoError(err)
 	defer closeFn()
 
-	_, err = mc.ArriveAsClient(ctx, &manager.ClientInfo{
+	session, err := mc.ArriveAsClient(ctx, &manager.ClientInfo{
 		Name:      "rtest-auth-default-mode",
 		Namespace: ns,
 		InstallId: "rtest-auth-default-mode",
 		Product:   "telepresence",
 		Version:   "v" + r.Version().String(),
 	})
-	s.Require().Error(err, "a call without a token must be refused when the mode is unset")
-	s.Equal(codes.Unauthenticated, status.Code(err), "ArriveAsClient without a token: %v", err)
+	s.Require().NoError(err, "ArriveAsClient with a proxy audience token")
+	defer func() { _, _ = mc.Depart(ctx, session) }()
+	s.NotEmpty(session.GetSessionId())
 }

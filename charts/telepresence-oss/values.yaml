@@ -86,8 +86,8 @@ security:
     #              rejected for lacking or failing authentication.
     #  enforcing   calls without a valid token are rejected.
     #
-    # Default: enforcing
-    mode: enforcing
+    # Default: permissive
+    mode: permissive
 
     # x509 configures client-certificate authentication: an additional,
     # opt-in mechanism for identifying clients whose kubeconfig credentials

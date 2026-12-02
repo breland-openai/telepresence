@@ -68,7 +68,7 @@ func (p *Prober) probeHealth(ctx context.Context, rel *ReleaseFacts, auth Client
 		quic, _, _ := quicServiceFinding(ctx, p.KubeClient, p.ManagerNamespace)
 		h.Quic = &quic
 	}
-	if rel.Values.AuthEnforced() {
+	if rel.authEnforced() {
 		x509 := rel.x509ClientAuth(auth)
 		h.X509ClientAuth = &x509
 	}

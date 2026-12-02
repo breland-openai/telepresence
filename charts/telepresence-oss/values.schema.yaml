@@ -891,9 +891,9 @@ properties:
         properties:
           mode:
             description: >-
-              disabled performs no token validation, permissive validates tokens and
-              logs authorization decisions without rejecting any call, and enforcing
-              (the default) rejects unauthenticated or unauthorized calls.
+              disabled performs no general token validation. permissive is the default
+              and validates tokens while generally admitting unauthenticated callers.
+              enforcing rejects unauthenticated or unauthorized calls.
             type: string
             enum: ["disabled", "permissive", "enforcing"]
           x509:

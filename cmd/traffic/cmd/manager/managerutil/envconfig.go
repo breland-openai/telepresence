@@ -195,7 +195,7 @@ type Env struct {
 
 	// AuthenticationMode controls how the traffic-manager treats caller
 	// authentication (disabled, permissive, or enforcing).
-	AuthenticationMode auth.Mode `default:"enforcing"`
+	AuthenticationMode auth.Mode `default:"permissive"`
 
 	InternalTokenReview auth.InternalReviewLimits `envPrefix:"TOKEN_REVIEW_"`
 

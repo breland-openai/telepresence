@@ -29,11 +29,11 @@ func (m Mode) String() string {
 }
 
 // UnmarshalText parses a Mode, case-insensitively. An empty value defaults to
-// ModeEnforcing.
+// ModePermissive.
 func (m *Mode) UnmarshalText(text []byte) error {
 	s := string(text)
 	if s == "" {
-		*m = ModeEnforcing
+		*m = ModePermissive
 		return nil
 	}
 	switch Mode(strings.ToLower(s)) {

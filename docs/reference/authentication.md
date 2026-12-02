@@ -208,18 +208,18 @@ The traffic-manager's authentication posture is controlled by the Helm value
 | Mode | Behavior |
 |------|----------|
 | `disabled` | No general token validation. The routing observer still requires a verified token and its separate grant. |
-| `permissive` | Tokens are validated and used for authorization checks and session binding; generally, calls lacking or failing authentication are accepted and decisions are logged for audit. The routing observer still requires a verified token and its separate grant. |
-| `enforcing` (default) | Calls without a valid bearer token are rejected (`Unauthenticated`), and an unauthorized intercept is rejected (`PermissionDenied`). |
+| `permissive` (default) | Tokens are validated and used for authorization checks and session binding. Calls lacking or failing authentication are generally accepted and decisions are logged for audit. The routing observer still requires a verified token and its separate grant. |
+| `enforcing` | Calls without a valid bearer token are rejected (`Unauthenticated`), and an unauthorized intercept is rejected (`PermissionDenied`). |
 
 In every mode, a call whose token could not be checked because the
 traffic-manager's limit on token reviews was reached is refused with
 `ResourceExhausted`. A token the manager accepted earlier is checked under a
 separate allowance, so a flood of unknown tokens does not lock it out.
 
-The default is `enforcing`. Set another mode at install or upgrade time:
+The next6 chart defaults to `permissive`. To opt into `enforcing`, set the mode at install or upgrade time.
 
 ```console
-$ telepresence helm install --set security.authentication.mode=permissive
+$ telepresence helm install --set security.authentication.mode=enforcing
 ```
 
 or in a values file:
@@ -227,7 +227,7 @@ or in a values file:
 ```yaml
 security:
   authentication:
-    mode: permissive
+    mode: enforcing
 ```
 
 > [!NOTE]
@@ -257,10 +257,10 @@ for the dedicated RBAC.
 
 ### Moving an existing installation to `enforcing`
 
-An installation that never set `security.authentication.mode` becomes
-`enforcing` on its next `telepresence helm upgrade` to 2.34.0 or later. An
-installation that set the mode explicitly, for example to `permissive`, keeps
-it. See [Upgrading](../install/manager.md#upgradingdowngrading-the-traffic-manager)
+The upstream chart defaults to `enforcing` as of 2.34.0. The next6 chart
+defaults to `permissive`. To move an installation to `enforcing` on next6,
+set `security.authentication.mode=enforcing` explicitly. See
+[Upgrading](../install/manager.md#upgradingdowngrading-the-traffic-manager)
 for how the command treats values.
 
 An `enforcing` traffic-manager refuses:
