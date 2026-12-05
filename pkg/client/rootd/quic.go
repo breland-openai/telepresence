@@ -20,6 +20,7 @@ import (
 
 	"github.com/telepresenceio/clog"
 	"github.com/telepresenceio/telepresence/rpc/v2/manager"
+	"github.com/telepresenceio/telepresence/v2/pkg/client/internal/quicretry"
 	"github.com/telepresenceio/telepresence/v2/pkg/tunnel"
 	"github.com/telepresenceio/telepresence/v2/pkg/types"
 	"github.com/telepresenceio/telepresence/v2/pkg/usg"
@@ -35,13 +36,6 @@ const quicDialTimeout = 3 * time.Second
 // first one usually completes its handshake before a later one even starts, and an
 // unreachable one costs at most this much delay rather than the full dial timeout.
 const quicCandidateStagger = 250 * time.Millisecond
-
-// quicReprobeInterval is how often quicReprobeLoop retries the QUIC dial after
-// quicTunnelProvider trips to fallback, until one succeeds. Deliberately generous: a
-// manager restart's own rollout and the forwarder's backend-allowlist refresh both take
-// several seconds, so a tight retry interval would just burn probes against a path that
-// isn't back yet.
-const quicReprobeInterval = 60 * time.Second
 
 // transportUsageTopic is the usage report topic for tunnel transport observability:
 // once when startQuicTunnel resolves (quic active, or grpc with a reason), and again
@@ -75,15 +69,7 @@ type quicProbeResult struct {
 	err    error
 }
 
-// probeQuicTunnel fetches the traffic-manager's QUIC tunnel endpoint descriptor over the
-// (healthy, gRPC) manager connection and dials it. Called once at session start by
-// startQuicTunnel, and again on every quicReprobeInterval tick by quicReprobeLoop after a
-// trip to fallback -- always re-fetched, never re-dialed with a cached TLS config,
-// because GetQuicTunnelEndpoint hands out a fresh CA bundle and session-scoped client
-// certificate signed by whichever manager process answers the RPC, which after a manager
-// restart is not the one the original certificate was issued by. The session's own
-// manager connection reconnects on its own after such a restart, so this RPC just works
-// again once it does; there is nothing special to do here for that case.
+// Always fetch a fresh descriptor: a manager restart rotates the CA and client certificate.
 func (s *session) probeQuicTunnel(ctx context.Context) quicProbeResult {
 	dialCtx, cancel := context.WithTimeout(ctx, quicDialTimeout)
 	defer cancel()
@@ -132,21 +118,52 @@ func (s *session) probeQuicTunnel(ctx context.Context) quicProbeResult {
 	return quicProbeResult{conn: conn, addr: addr}
 }
 
-// startQuicTunnel opportunistically probes the traffic-manager's QUIC tunnel endpoint
-// and, if reachable, activates it. It never returns an error: any problem here (older
-// manager, endpoint disabled, unreachable endpoint, bad certificate, ...) just means
-// manager-bound tunnel streams stay on the port-forwarded gRPC path, per the design's
-// silent-fallback requirement -- quicReprobeLoop only retries after an established
-// connection later trips, not after this initial probe fails. Either way, it resolves
-// the session's observable transport state and emits the usage report exactly once for
-// this attempt.
-func (s *session) startQuicTunnel(ctx context.Context) {
-	r := s.probeQuicTunnel(ctx)
+func (r quicProbeResult) retryable() bool {
+	switch r.reason {
+	case "dial-failed":
+		return true
+	case "rpc-error":
+		switch status.Code(r.err) {
+		case codes.Unimplemented, codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument:
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// New streams switch providers after recovery. Existing port-forwards keep serving.
+func (s *session) startQuicTunnel(ctx context.Context, probe func(context.Context) quicProbeResult) {
+	r := probe(ctx)
+	state := quicActive
 	if r.err != nil {
 		reportTransport(ctx, TransportGRPC, r.reason, false)
+		if !r.retryable() {
+			return
+		}
+		state = quicRetry
+	} else if !s.activateQuicTunnel(ctx, r.conn, r.addr, "") {
 		return
 	}
-	s.activateQuicTunnel(ctx, r.conn, r.addr, "")
+
+	for state != quicStop {
+		immediate := false
+		if state == quicActive {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.quicReprobeTrigger:
+			}
+			// Only an established, stalled connection can use a spare immediately.
+			s.quicMu.Lock()
+			immediate = quicLive(s.quicConn.Load()) && !quicLive(s.parkedQuic)
+			s.quicMu.Unlock()
+		}
+		if !immediate && !quicretry.Wait(ctx) {
+			return
+		}
+		state = s.attemptReprobe(ctx, probe)
+	}
 }
 
 // activateQuicTunnel installs conn as the session's active QUIC tunnel connection: new
@@ -219,12 +236,7 @@ func (s *session) canOpenQuicTunnel(ctx context.Context, c *quic.Conn) bool {
 	return true
 }
 
-// onQuicFallback returns the callback installed on a freshly activated
-// quicFallbackProvider: it downgrades the observable transport state, reports the
-// fallback usage event, and wakes quicReprobeLoop with a non-blocking send -- the
-// channel is buffered 1 and the loop drains it whenever it's ready, so a trip that
-// happens while a probe is already in flight is coalesced into the retry already
-// running rather than lost or blocking the tripping goroutine.
+// A buffered signal lets a failing stream request recovery without blocking.
 func (s *session) onQuicFallback(ctx context.Context) func() {
 	return func() {
 		s.setTransportStatus(TransportGRPCFallback, "")
@@ -236,20 +248,15 @@ func (s *session) onQuicFallback(ctx context.Context) func() {
 	}
 }
 
-// quicReprober is the shape of a QUIC dial attempt used by quicReprobeLoop: production
-// wires probeQuicTunnel, narrowed to conn/addr/err since a re-probe doesn't need
-// startQuicTunnel's granular failure reason; tests substitute a fake so the retry
-// sequence can be driven deterministically without a real manager or network.
-type quicReprober func(ctx context.Context) (conn *quic.Conn, addr string, err error)
+type quicProbeState int
 
-// attemptReprobe makes one QUIC re-probe attempt via probe and, on success, activates it
-// exactly as the initial dial does (reason "reprobe") and clears any per-agent QUIC
-// latches an earlier fallback left behind: agent connections share the manager tunnel's
-// endpoint descriptor and candidate address, so they need the same fresh CA/cert this
-// probe just fetched (see agentpf.Clients.ResetQuicEndpoint). Returns whether the probe
-// succeeded, so a caller retrying on an interval can call this on every tick without
-// tracking trip state itself.
-func (s *session) attemptReprobe(ctx context.Context, probe quicReprober) bool {
+const (
+	quicStop quicProbeState = iota
+	quicRetry
+	quicActive
+)
+
+func (s *session) attemptReprobe(ctx context.Context, probe func(context.Context) quicProbeResult) quicProbeState {
 	// When both connections have stalled, stay on gRPC until one can
 	// complete setup again. Never evict a stream that an app may resume.
 	s.quicMu.Lock()
@@ -258,58 +265,28 @@ func (s *session) attemptReprobe(ctx context.Context, probe quicReprober) bool {
 	if quicLive(active) && quicLive(parked) {
 		for _, c := range []*quic.Conn{parked, active} {
 			if s.canOpenQuicTunnel(ctx, c) {
-				return s.activateQuicTunnel(ctx, c, c.RemoteAddr().String(), "reuse")
+				if s.activateQuicTunnel(ctx, c, c.RemoteAddr().String(), "reuse") {
+					return quicActive
+				}
+				return quicStop
 			}
 		}
-		return false
+		return quicRetry
 	}
-	conn, addr, err := probe(ctx)
-	if err != nil || !s.activateQuicTunnel(ctx, conn, addr, "reprobe") {
-		return false
+	r := probe(ctx)
+	if r.err != nil {
+		if r.retryable() {
+			return quicRetry
+		}
+		return quicStop
+	}
+	if !s.activateQuicTunnel(ctx, r.conn, r.addr, "reprobe") {
+		return quicStop
 	}
 	if s.agentClients != nil {
 		s.agentClients.ResetQuicEndpoint()
 	}
-	return true
-}
-
-// quicReprobeLoop waits for quicTunnelProvider to trip into fallback (signaled on
-// quicReprobeTrigger by onQuicFallback) and retries the QUIC dial every
-// quicReprobeInterval until one succeeds, then goes back to waiting for the next trip.
-// Existing fallback streams are never migrated to a recovered path: only Tunnel() calls
-// made after the swap see it, because managerTunnelProvider always loads the current
-// provider fresh. Runs for the lifetime of ctx (the session).
-func (s *session) quicReprobeLoop(ctx context.Context) {
-	probe := func(ctx context.Context) (*quic.Conn, string, error) {
-		r := s.probeQuicTunnel(ctx)
-		return r.conn, r.addr, r.err
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.quicReprobeTrigger:
-		}
-		// Try a spare immediately. If both connections have stalled, keep
-		// new traffic on gRPC for the normal backoff before trying either again.
-		s.quicMu.Lock()
-		spareAvailable := quicLive(s.quicConn.Load()) && !quicLive(s.parkedQuic)
-		s.quicMu.Unlock()
-		if spareAvailable && s.attemptReprobe(ctx, probe) {
-			continue
-		}
-		ticker := time.NewTicker(quicReprobeInterval)
-		for recovered := false; !recovered; {
-			select {
-			case <-ctx.Done():
-				ticker.Stop()
-				return
-			case <-ticker.C:
-				recovered = s.attemptReprobe(ctx, probe)
-			}
-		}
-		ticker.Stop()
-	}
+	return quicActive
 }
 
 // quicTLSConfig builds the client TLS configuration for the QUIC tunnel connection from

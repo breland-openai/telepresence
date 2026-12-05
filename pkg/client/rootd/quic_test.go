@@ -11,7 +11,9 @@ import (
 	"errors"
 	"math/big"
 	"net/netip"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -275,7 +277,7 @@ func (f *fakeAgentClients) ResetQuicEndpoint() { f.resets++ }
 // TestSession_QuicReprobe_RecoversAfterFallbackTrip is the unit-level proof of the
 // re-probe design: a quicFallbackProvider trips into fallback through the exact
 // onFallback callback production wires up (onQuicFallback), which wakes the reprobe
-// trigger; a fake prober is then retried exactly as quicReprobeLoop would retry it
+// trigger; a fake prober is then retried exactly as startQuicTunnel would retry it
 // (advancing the probe by calling attemptReprobe directly, once per simulated tick, with
 // no real timer involved); and once it succeeds the session's active provider swaps back
 // to serve QUIC. Both the fallback usage report and the recovery usage report must fire
@@ -313,21 +315,21 @@ func TestSession_QuicReprobe_RecoversAfterFallbackTrip(t *testing.T) {
 	// Advance the probe: two failed attempts (still on fallback, no state touched),
 	// then a successful one.
 	calls := 0
-	probe := func(context.Context) (*quic.Conn, string, error) {
+	probe := func(context.Context) quicProbeResult {
 		calls++
 		if calls < 3 {
-			return nil, "", errors.New("still unreachable")
+			return quicProbeResult{reason: "dial-failed", err: errors.New("still unreachable")}
 		}
-		return nil, "198.51.100.9:7778", nil
+		return quicProbeResult{addr: "198.51.100.9:7778"}
 	}
-	require.False(t, s.attemptReprobe(ctx, probe))
-	require.False(t, s.attemptReprobe(ctx, probe))
+	require.Equal(t, quicRetry, s.attemptReprobe(ctx, probe))
+	require.Equal(t, quicRetry, s.attemptReprobe(ctx, probe))
 	transport, _ = s.TransportStatus()
 	require.Equal(t, TransportGRPCFallback, transport, "a failed reprobe attempt must not touch transport status")
 	require.Empty(t, sink.Drain(0), "a failed reprobe attempt must not emit a usage report")
 	require.Equal(t, 0, agents.resets)
 
-	require.True(t, s.attemptReprobe(ctx, probe))
+	require.Equal(t, quicActive, s.attemptReprobe(ctx, probe))
 
 	transport, endpoint := s.TransportStatus()
 	assert.Equal(t, TransportQUIC, transport, "a successful reprobe must swap the provider back to quic")
@@ -714,17 +716,17 @@ func TestQuicStalledSetupRequiresStreamOKBeforeReuse(t *testing.T) {
 	require.NoError(t, err)
 	defer ln.Close()
 	var peers []*quic.Conn
-	dial := func(ctx context.Context) (*quic.Conn, string, error) {
+	dial := func(ctx context.Context) quicProbeResult {
 		c, err := quic.DialAddr(ctx, ln.Addr().String(), clientQuicTLSConfig(), nil)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = c.CloseWithError(0, "done") })
 		peer, err := ln.Accept(ctx)
 		require.NoError(t, err)
 		peers = append(peers, peer)
-		return c, ln.Addr().String(), nil
+		return quicProbeResult{conn: c, addr: ln.Addr().String()}
 	}
 	s := &session{session: &rpc.SessionInfo{SessionId: "test"}, quicReprobeTrigger: make(chan struct{}, 1)}
-	require.True(t, s.attemptReprobe(ctx, dial))
+	require.Equal(t, quicActive, s.attemptReprobe(ctx, dial))
 	first := s.quicConn.Load()
 	id := tunnel.NewConnID(types.ProtoTCP, netip.MustParseAddrPort("127.0.0.1:1000"), netip.MustParseAddrPort("127.0.0.1:8080"))
 	stall := func() {
@@ -740,11 +742,11 @@ func TestQuicStalledSetupRequiresStreamOKBeforeReuse(t *testing.T) {
 		}
 	}
 	stall()
-	require.True(t, s.attemptReprobe(ctx, dial))
+	require.Equal(t, quicActive, s.attemptReprobe(ctx, dial))
 	require.NotSame(t, first, s.quicConn.Load())
 	require.NoError(t, first.Context().Err())
 	stall()
-	require.False(t, s.attemptReprobe(ctx, dial), "neither connection can return StreamOK")
+	require.Equal(t, quicRetry, s.attemptReprobe(ctx, dial), "neither connection can return StreamOK")
 	require.True(t, s.quicTunnelProvider.Load().dead.Load(), "new traffic must stay on gRPC")
 	// Reply on the first connection only. Skip the already reset attempts.
 	go func() {
@@ -759,7 +761,59 @@ func TestQuicStalledSetupRequiresStreamOKBeforeReuse(t *testing.T) {
 			}
 		}
 	}()
-	require.True(t, s.attemptReprobe(ctx, dial))
+	require.Equal(t, quicActive, s.attemptReprobe(ctx, dial))
 	require.Same(t, first, s.quicConn.Load())
 	require.Len(t, peers, 2)
+}
+
+// Fake time exercises the real scheduler, including several minute-long retries.
+func TestInitialQuicRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx, _ = usg.InstallManager(ctx, "test-install")
+		agents := &fakeAgentClients{}
+		s := &session{agentClients: agents, quicReprobeTrigger: make(chan struct{}, 1)}
+		var calls atomic.Int32
+		go s.startQuicTunnel(ctx, func(context.Context) quicProbeResult {
+			switch calls.Add(1) {
+			case 1:
+				return quicProbeResult{reason: "rpc-error", err: context.DeadlineExceeded}
+			case 2:
+				return quicProbeResult{reason: "dial-failed", err: errors.New("forwarder full")}
+			default:
+				return quicProbeResult{addr: "127.0.0.1:7778"}
+			}
+		})
+		synctest.Wait()
+		require.Equal(t, 1, int(calls.Load()))
+		require.Nil(t, s.quicTunnelProvider.Load())
+		time.Sleep(80 * time.Second)
+		synctest.Wait()
+		require.Equal(t, 2, int(calls.Load()))
+		require.Nil(t, s.quicTunnelProvider.Load())
+		time.Sleep(3 * time.Minute)
+		synctest.Wait()
+		require.Equal(t, 3, int(calls.Load()))
+		tr, _ := s.TransportStatus()
+		require.Equal(t, TransportQUIC, tr)
+		require.NotNil(t, s.quicTunnelProvider.Load())
+		require.Equal(t, 1, agents.resets)
+	})
+}
+
+func TestInitialQuicUnavailable(t *testing.T) {
+	for _, reason := range []string{"disabled", "unimplemented", "tls-error"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx, _ := usg.InstallManager(t.Context(), "test-install")
+			calls := 0
+			s := &session{}
+			s.startQuicTunnel(ctx, func(context.Context) quicProbeResult {
+				calls++
+				return quicProbeResult{reason: reason, err: errors.New(reason)}
+			})
+			require.Equal(t, 1, calls)
+			require.Nil(t, s.quicTunnelProvider.Load())
+		})
+	}
 }
