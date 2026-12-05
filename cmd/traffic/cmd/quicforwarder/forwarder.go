@@ -63,6 +63,13 @@ func Listen(env *Env, allowlist *Allowlist) (*Forwarder, error) {
 	m := newMetrics()
 	m.setBufferInfo(frontRcv, frontSnd, frontGRO, gsoSupported())
 	flows := newFlowTable(frontPC, m)
+	// Direct callers may omit either field in an Env literal.
+	if env.MaxFlows > 0 {
+		flows.maxFlows = env.MaxFlows
+	}
+	if env.MaxFlowsPerIP > 0 {
+		flows.maxFlowsPerIP = env.MaxFlowsPerIP
+	}
 	router := NewRouter(allowlist, flows, m)
 	return &Forwarder{
 		front:       front,
@@ -92,6 +99,7 @@ func (f *Forwarder) Addr() net.Addr {
 func (f *Forwarder) Serve(ctx context.Context) error {
 	clog.Infof(ctx, "quic-forwarder: front socket buffers: rcv=%d snd=%d (asked for %d each), gro=%t, gso=%t",
 		f.frontRcvBuf, f.frontSndBuf, desiredSocketBuffer, f.frontGRO, gsoSupported())
+	clog.Infof(ctx, "quic-forwarder: flow limits: total=%d per-source=%d", f.flows.maxFlows, f.flows.maxFlowsPerIP)
 	frontClosed := make(chan struct{})
 	go func() {
 		defer close(frontClosed)
