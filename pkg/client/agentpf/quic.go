@@ -13,10 +13,12 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/resolver"
 	"google.golang.org/grpc/status"
 
 	"github.com/telepresenceio/clog"
 	"github.com/telepresenceio/telepresence/rpc/v2/manager"
+	"github.com/telepresenceio/telepresence/v2/pkg/client/portforward"
 	"github.com/telepresenceio/telepresence/v2/pkg/tunnel"
 )
 
@@ -57,25 +59,14 @@ func (e *quicEndpoint) tlsConfig(sni string) *tls.Config {
 	}
 }
 
-// fetchQuicEndpoint fetches and parses the traffic-manager's QUIC tunnel endpoint
-// descriptor. It returns nil whenever the endpoint cannot be used for agent connections
-// (older manager, disabled, or a malformed descriptor); every such case is logged at debug
-// or info, never above, because the port-forward path is always fully functional.
-//
-// preferredAddr, when non-empty, is used as the forwarder address in place of the
-// descriptor's own host/port: it is the winning candidate the manager-bound QUIC tunnel
-// (pkg/client/rootd/quic.go's startQuicTunnel) already found reachable this session, and
-// agent connections go through the same forwarder, just with a different SNI per agent.
-// Reusing it avoids racing the candidate list a second time and, more importantly,
-// guarantees agent connections dial the address this session is actually observed to work
-// through rather than possibly a different candidate that also happens to answer.
+// The second result suppresses retries for unsupported or disabled endpoints.
 func fetchQuicEndpoint(
 	ctx context.Context,
 	mc manager.ManagerClient,
 	session *manager.SessionInfo,
 	preferredAddr string,
 	cache tls.ClientSessionCache,
-) *quicEndpoint {
+) (*quicEndpoint, bool) {
 	dialCtx, cancel := context.WithTimeout(ctx, quicDialTimeout)
 	defer cancel()
 	ep, err := mc.GetQuicTunnelEndpoint(dialCtx, session)
@@ -85,21 +76,26 @@ func fetchQuicEndpoint(
 		} else {
 			clog.Debugf(ctx, "unable to fetch QUIC tunnel endpoint for agent connections: %v", err)
 		}
-		return nil
+		switch status.Code(err) {
+		case codes.Unimplemented, codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument:
+			return nil, true
+		default:
+			return nil, false
+		}
 	}
 	if !ep.Enabled {
 		clog.Debug(ctx, "traffic-manager has no QUIC tunnel endpoint exposed; agent connections will use port-forward")
-		return nil
+		return nil, true
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(ep.CaPem) {
 		clog.Info(ctx, "unable to use QUIC tunnel endpoint for agent connections: no valid CA certificate in descriptor")
-		return nil
+		return nil, true
 	}
 	cert, err := tls.X509KeyPair(ep.ClientCertPem, ep.ClientKeyPem)
 	if err != nil {
 		clog.Infof(ctx, "unable to use QUIC tunnel endpoint for agent connections: invalid client certificate: %v", err)
-		return nil
+		return nil, true
 	}
 	alpn := ep.Alpn
 	if alpn == "" {
@@ -115,41 +111,36 @@ func fetchQuicEndpoint(
 		cert:  cert,
 		alpn:  alpn,
 		cache: cache,
-	}
+	}, false
 }
 
-// quicEndpointCache lazily fetches the QUIC tunnel endpoint descriptor at most once per
-// connector session (on the first dial of an agent that advertises a quic_sni), and caches
-// the result -- including the negative result of an unimplemented/disabled/broken
-// descriptor -- so that no later agent dial ever repeats the RPC. If no manager client is
-// available yet (the agent watch races the very start of the session), the fetch is left
-// unattempted rather than cached as a false negative; the next agent dial tries again.
-//
-// cache is the tls.ClientSessionCache attached to every quicEndpoint this fetches, so a
-// reconnect to any agent within the same connector session can resume its TLS session
-// regardless of which quicEndpoint instance (pre- or post-reset) served the dial. It is
-// set once, by the owning *clients at construction, and is never itself cleared by
-// reset(): a stale ticket for a since-restarted manager's CA simply fails to resume and
-// falls back to a full handshake against the fresh CA that reset's caller just fetched.
+// Agents share the descriptor and its refresh budget. A manager rotation can
+// invalidate credentials even when the forwarder address is unchanged.
 type quicEndpointCache struct {
-	mu    sync.Mutex
-	ep    *quicEndpoint
-	set   bool
-	cache tls.ClientSessionCache
+	mu        sync.Mutex
+	ep        *quicEndpoint
+	permanent bool
+	fetched   time.Time
+	cache     tls.ClientSessionCache
 }
 
 func (c *quicEndpointCache) get(ctx context.Context, mc manager.ManagerClient, session *manager.SessionInfo, preferredAddr string) *quicEndpoint {
+	ep, _ := c.load(ctx, mc, session, preferredAddr, false)
+	return ep
+}
+
+func (c *quicEndpointCache) load(ctx context.Context, mc manager.ManagerClient, session *manager.SessionInfo, preferredAddr string, refresh bool) (*quicEndpoint, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.set {
-		return c.ep
+	if c.permanent || (!refresh && c.ep != nil) || time.Since(c.fetched) < 30*time.Second {
+		return c.ep, c.permanent
 	}
 	if mc == nil {
-		return nil
+		return nil, false
 	}
-	c.ep = fetchQuicEndpoint(ctx, mc, session, preferredAddr, c.cache)
-	c.set = true
-	return c.ep
+	c.ep, c.permanent = fetchQuicEndpoint(ctx, mc, session, preferredAddr, c.cache)
+	c.fetched = time.Now()
+	return c.ep, c.permanent
 }
 
 // reset clears the cached descriptor, including a cached negative result, so the next
@@ -160,21 +151,12 @@ func (c *quicEndpointCache) get(ctx context.Context, mc manager.ManagerClient, s
 func (c *quicEndpointCache) reset() {
 	c.mu.Lock()
 	c.ep = nil
-	c.set = false
+	c.permanent = false
+	c.fetched = time.Time{}
 	c.mu.Unlock()
 }
 
-// agentDialer builds the grpc.WithContextDialer function used for one agent's gRPC
-// connection: a closure invoked by grpc-go both for the initial dial and for every
-// transparent reconnect it makes afterward, on a transport failure, using the same dialer.
-//
-// When sni is non-empty and quicDead is not yet set, each invocation asks epFor for the
-// session's QUIC tunnel endpoint descriptor (nil if QUIC isn't usable this session) and, if
-// one is available, tries dialQUIC. Success stores transportQUIC and returns that
-// connection. Any failure -- to fetch the descriptor is not a failure, only a nil result;
-// but a dialQUIC error -- flips quicDead (exactly once; logFail runs only on that
-// transition) and falls through to dialFallback for this and every later invocation, until
-// something (e.g. client.refresh, on a new AgentPodInfo) resets quicDead.
+// gRPC invokes this dialer for initial connections and transparent redials.
 func agentDialer(
 	sni string,
 	quicDead *atomic.Bool,
@@ -228,16 +210,25 @@ func (c *quicStreamConn) Close() error {
 	return c.Stream.Close()
 }
 
-// dialAgentQUIC returns a net.Conn wrapping a freshly opened stream on this agent's cached
-// per-agent QUIC connection, dialing that connection first if none is cached yet. Any
-// failure -- to dial, to complete the TLS handshake, or to open the stream -- is returned
-// to the caller, which is expected to fall back to the port-forward path and mark QUIC dead
-// for this agent (see the dialer built in client.dialAgent).
-func (ac *client) dialAgentQUIC(ctx context.Context, ep *quicEndpoint, sni string) (net.Conn, error) {
-	ac.quicConnMu.Lock()
-	conn := ac.quicConn
-	ac.quicConnMu.Unlock()
+// One cache per gRPC ClientConn. A retiring resolver cannot close a newer
+// client's QUIC connection, even if both point at the same pod.
+type agentQUIC struct {
+	mu     sync.Mutex
+	conn   *quic.Conn
+	closed bool
+	wake   chan struct{}
+}
 
+func (q *agentQUIC) connect(ctx context.Context, ep *quicEndpoint, sni string) (*quic.Conn, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return nil, net.ErrClosed
+	}
+	conn := q.conn
+	if conn != nil && conn.Context().Err() != nil {
+		conn = nil
+	}
 	if conn == nil {
 		dialCtx, cancel := context.WithTimeout(ctx, quicDialTimeout)
 		defer cancel()
@@ -256,34 +247,104 @@ func (ac *client) dialAgentQUIC(ctx context.Context, ep *quicEndpoint, sni strin
 		if err != nil {
 			return nil, fmt.Errorf("dial QUIC endpoint %s (sni %s): %w", ep.addr, sni, err)
 		}
-		ac.quicConnMu.Lock()
-		ac.quicConn = newConn
-		ac.quicConnMu.Unlock()
+		q.conn = newConn
 		conn = newConn
 	}
+	return conn, nil
+}
 
+func (q *agentQUIC) dial(ctx context.Context, ep *quicEndpoint, sni string) (net.Conn, error) {
+	conn, err := q.connect(ctx, ep, sni)
+	if err != nil {
+		return nil, err
+	}
 	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
-		// This connection is no longer usable; drop it so a later attempt (if any; see
-		// quicDead) redials instead of repeatedly failing to open streams on it.
-		ac.quicConnMu.Lock()
-		if ac.quicConn == conn {
-			ac.quicConn = nil
+		q.mu.Lock()
+		if q.conn == conn {
+			q.conn = nil
 		}
-		ac.quicConnMu.Unlock()
+		q.mu.Unlock()
 		_ = conn.CloseWithError(0, "unable to open stream")
 		return nil, fmt.Errorf("open QUIC stream to %s (sni %s): %w", ep.addr, sni, err)
 	}
 	return newQuicStreamConn(stream, conn), nil
 }
 
-// Detach the exact connection before a new agent dial can install its replacement.
-func (ac *client) closeQuicConn() {
-	ac.quicConnMu.Lock()
-	conn := ac.quicConn
-	ac.quicConn = nil
-	ac.quicConnMu.Unlock()
+func (q *agentQUIC) close() {
+	q.mu.Lock()
+	q.closed = true
+	conn := q.conn
+	q.conn = nil
+	q.mu.Unlock()
 	if conn != nil {
-		go func() { _ = conn.CloseWithError(0, "agent client closed") }()
+		_ = conn.CloseWithError(0, "agent client closed")
 	}
+}
+
+// Never rotate a working port-forward just to try UDP. Complete an authenticated
+// QUIC handshake first, then let the next gRPC dial reuse that connection.
+func (q *agentQUIC) watch(ctx context.Context, ac *client, sni string, refresh func() error, wait func(context.Context) bool) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-q.wake:
+		}
+		for wait(ctx) {
+			if ac.transport.Load() != transportPortForward {
+				break
+			}
+			owner := ac.owner
+			ep, permanent := owner.quicEP.load(ctx, owner.managerClient(), owner.session, owner.preferredQuicAddr(), true)
+			if permanent {
+				break
+			}
+			if ep == nil {
+				continue
+			}
+			if _, err := q.connect(ctx, ep, sni); err != nil {
+				continue
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			ac.quicDead.Store(false)
+			if err := refresh(); err != nil {
+				clog.Debugf(ctx, "unable to refresh agent transport: %v", err)
+				continue
+			}
+			break
+		}
+	}
+}
+
+func (ac *client) agentTransport(key podKey, sni string, wait func(context.Context) bool) (resolver.Builder, func(context.Context, string) (net.Conn, error)) {
+	pf := wrapPortForwardDialer(ac.owner, key, ac.owner.pfDialerFactory(ac.Cluster))
+	if sni == "" {
+		return portforward.NewResolver(ac.Cluster), func(ctx context.Context, addr string) (net.Conn, error) {
+			conn, err := pf(ctx, addr)
+			if err == nil {
+				ac.transport.Store(transportPortForward)
+			}
+			return conn, err
+		}
+	}
+	q := &agentQUIC{wake: make(chan struct{}, 1)}
+	r := portforward.NewRefreshingResolver(ac.Cluster, func(ctx context.Context, refresh func() error) {
+		defer q.close()
+		q.watch(ctx, ac, sni, refresh, wait)
+	})
+	fallback := func(ctx context.Context, addr string) (net.Conn, error) {
+		conn, err := pf(ctx, addr)
+		if err == nil {
+			select {
+			case q.wake <- struct{}{}:
+			default:
+			}
+		}
+		return conn, err
+	}
+	return r, agentDialer(sni, &ac.quicDead, &ac.transport, ac.owner.quicEndpointFor, q.dial, fallback,
+		func(err error) { clog.Infof(ac, "%s: QUIC dial failed, falling back to port-forward: %v", ac, err) })
 }

@@ -82,3 +82,33 @@ func (s *Outage) Test_ForwarderOutageFallsBackAndRecovers() {
 	// needed.
 	awaitStatusTransportPrefix(t, ctx, tp, quicPrefix, quicRecoveryTimeout)
 }
+
+// Test_InitialMissRecovers restores the forwarder without reconnecting or reattaching.
+// Both paths must recover independently while the same intercept keeps working.
+func (s *Outage) Test_InitialMissRecovers() {
+	t, ctx, r, tp := s.T(), s.Ctx(), s.R(), s.CLI()
+	ns := s.AppNamespace()
+	wl := s.Workload(workloads.Echo("quic-cold-start"))
+	ls := s.LocalEcho()
+	_, stderr, err := tp.Run(ctx, "quit", "-s")
+	s.Require().NoError(err, stderr)
+	r.ForgetConnections()
+	restored := false
+	defer func() {
+		if !restored {
+			scaleQuicForwarderUp(t, ctx, r)
+		}
+	}()
+	scaleQuicForwarderDown(t, ctx, r)
+	conn := rt.Mutate(t, rt.ConnectionFixture(ns))
+	a := conn.Intercept(t, wl, rt.ToLocal(ls, "http"), cli.MountFalse())
+	defer a.Detach(t)
+	rt.RoutedToLocal(t, wl.ServiceURL(), ls)
+	awaitStatusTransport(t, ctx, tp, "grpc", quicStatusTimeout)
+	s.Require().Equal("grpc", pollAgentTransport(t, ctx, tp, wl.Name, quicDialSettle))
+	scaleQuicForwarderUp(t, ctx, r)
+	restored = true
+	awaitStatusTransportPrefix(t, ctx, tp, quicPrefix, quicRecoveryTimeout)
+	awaitAgentTransport(t, ctx, tp, wl.Name)
+	rt.RoutedToLocal(t, wl.ServiceURL(), ls)
+}
