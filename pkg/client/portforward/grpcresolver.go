@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"google.golang.org/grpc/attributes"
 	"google.golang.org/grpc/resolver"
 	"google.golang.org/grpc/serviceconfig"
 )
@@ -19,11 +20,21 @@ const (
 // connection, against a fresh resolution, is the caller's responsibility.
 type resolverBuilder struct {
 	context.Context
+	watch func(context.Context, func() error)
 }
 
 func NewResolver(ctx context.Context) resolver.Builder {
 	return resolverBuilder{Context: ctx}
 }
+
+// NewRefreshingResolver keeps the resolved pod identity fixed. Calling refresh
+// gives pick_first a new address generation. gRPC drains the previous transport,
+// so established RPCs can finish while new ones use the new dial.
+func NewRefreshingResolver(ctx context.Context, watch func(context.Context, func() error)) resolver.Builder {
+	return resolverBuilder{Context: ctx, watch: watch}
+}
+
+type transportGeneration struct{}
 
 func (p resolverBuilder) Build(target resolver.Target, cc resolver.ClientConn, _ resolver.BuildOptions) (rs resolver.Resolver, err error) {
 	if target.URL.Host != "" {
@@ -39,7 +50,23 @@ func (p resolverBuilder) Build(target resolver.Target, cc resolver.ClientConn, _
 	} else {
 		state = resolver.State{ServiceConfig: &serviceconfig.ParseResult{Err: err}}
 	}
-	return &noopResolver{}, cc.UpdateState(state)
+	if err := cc.UpdateState(state); err != nil {
+		return nil, err
+	}
+	if p.watch == nil || pa == nil {
+		return &noopResolver{}, nil
+	}
+	ctx, cancel := context.WithCancel(p.Context)
+	go func() {
+		var generation uint64
+		p.watch(ctx, func() error {
+			generation++
+			next := pa.state()
+			next.Addresses[0].Attributes = attributes.New(transportGeneration{}, generation)
+			return cc.UpdateState(next)
+		})
+	}()
+	return &watchResolver{cancel: cancel}, nil
 }
 
 func (p resolverBuilder) Scheme() string {
@@ -51,3 +78,10 @@ type noopResolver struct{}
 func (noopResolver) ResolveNow(_ resolver.ResolveNowOptions) {}
 
 func (noopResolver) Close() {}
+
+type watchResolver struct {
+	noopResolver
+	cancel context.CancelFunc
+}
+
+func (r *watchResolver) Close() { r.cancel() }

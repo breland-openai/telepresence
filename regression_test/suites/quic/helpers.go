@@ -64,12 +64,7 @@ const (
 	// quicAgentTransportTimeout bounds the whole wait for a quic agent
 	// transport, across every re-attachment interceptUntilAgentQuic makes.
 	quicAgentTransportTimeout = 90 * time.Second
-	// quicAgentAttemptTimeout bounds one attachment's wait for its agent to
-	// report the quic transport. The agent's opportunistic quic dial runs
-	// once per attach, within its own short budget, and never retries after
-	// a miss (pkg/client/rootd/quic.go), so an attachment still on grpc
-	// well past that budget has settled there for good: waiting longer
-	// cannot help, only re-attaching can.
+	// Setup helpers reattach sooner than the background retry.
 	quicAgentAttemptTimeout = 20 * time.Second
 	// quicDiscoveryTimeout bounds the reconnect loop in awaitTransportPrefix.
 	quicDiscoveryTimeout = 90 * time.Second
@@ -102,13 +97,13 @@ func fetchStatus(t testing.TB, ctx context.Context, tp *cli.TP) *quicStatus {
 func pollStatus(
 	t testing.TB, ctx context.Context, tp *cli.TP, timeout time.Duration,
 	match func(transport string) bool, desc string,
-) *quicStatus {
+) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for {
 		st := fetchStatus(t, ctx, tp)
 		if match(st.RootDaemon.TunnelTransport) {
-			return st
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("root_daemon.tunnel_transport never %s (last: %q)", desc, st.RootDaemon.TunnelTransport)
@@ -121,9 +116,9 @@ func pollStatus(
 // root_daemon.tunnel_transport equals want, or fails t after timeout.
 func awaitStatusTransport(
 	t testing.TB, ctx context.Context, tp *cli.TP, want string, timeout time.Duration,
-) *quicStatus {
+) {
 	t.Helper()
-	return pollStatus(t, ctx, tp, timeout,
+	pollStatus(t, ctx, tp, timeout,
 		func(tt string) bool { return tt == want }, fmt.Sprintf("reported %q", want))
 }
 
@@ -134,9 +129,9 @@ func awaitStatusTransport(
 // transport on its own interval, with no reconnect needed.
 func awaitStatusTransportPrefix(
 	t testing.TB, ctx context.Context, tp *cli.TP, prefix string, timeout time.Duration,
-) *quicStatus {
+) {
 	t.Helper()
-	return pollStatus(t, ctx, tp, timeout,
+	pollStatus(t, ctx, tp, timeout,
 		func(tt string) bool { return strings.HasPrefix(tt, prefix) }, fmt.Sprintf("began with %q", prefix))
 }
 
@@ -169,12 +164,7 @@ func pollAgentTransport(t testing.TB, ctx context.Context, tp *cli.TP, workload 
 	}
 }
 
-// interceptUntilAgentQuic attaches an intercept to wl until the
-// attachment's agent transport reports quic, detaching and re-attaching
-// after every attempt that settles on another transport, and failing t
-// once quicAgentTransportTimeout is spent. The re-attach is what retries
-// the agent's once-per-attach quic dial, exactly as awaitTransportPrefix's
-// reconnect retries the tunnel's once-per-connect dial.
+// Setup helper for tests that do not need to preserve the initial attachment.
 func interceptUntilAgentQuic(
 	t testing.TB, ctx context.Context, tp *cli.TP, conn *rt.Conn, wl *rt.Workload, opts ...cli.InterceptOpt,
 ) *rt.Attach {
@@ -211,17 +201,8 @@ func awaitAgentTransport(t testing.TB, ctx context.Context, tp *cli.TP, workload
 	}
 }
 
-// awaitTransportPrefix reconnects (quit + connect) to ns until status
-// reports a root_daemon.tunnel_transport beginning with quicPrefix, or
-// fails t. Used only before any attachment exists: reconnecting quits the
-// daemon, which would drop a live intercept. The opportunistic quic dial
-// runs once per connect and never retries mid-session after an initial
-// miss, and a freshly rolled manager pod's forwarder needs a moment to
-// relearn its IP for its backend allowlist. Every caller in this area is
-// establishing the quic transport specifically, so the prefix is
-// quicPrefix rather than a parameter. opts carry connection flags (e.g.
-// Datagrams' --mapped-namespaces isolation) into every reconnect attempt,
-// not just the caller's first connect.
+// Retry setup with a fresh session before attaching. Recovery tests instead
+// poll the original session with awaitStatusTransportPrefix.
 func awaitTransportPrefix(
 	t testing.TB, ctx context.Context, tp *cli.TP, ns string, conn *rt.Conn, opts ...rt.ConnOpt,
 ) *rt.Conn {

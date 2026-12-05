@@ -50,6 +50,14 @@ spec:
           {{- end }}
           args: ["quic-forwarder"]
           env:
+          {{- if hasKey .quicTunnel.forwarder "maxFlows" }}
+          - name: MAX_FLOWS
+            value: {{ .quicTunnel.forwarder.maxFlows | quote }}
+          {{- end }}
+          {{- if hasKey .quicTunnel.forwarder "maxFlowsPerIP" }}
+          - name: MAX_FLOWS_PER_IP
+            value: {{ .quicTunnel.forwarder.maxFlowsPerIP | quote }}
+          {{- end }}
           - name: LISTEN_PORT
             value: {{ .quicTunnel.port | quote }}
           - name: BACKEND_PORT

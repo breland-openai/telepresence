@@ -13,7 +13,6 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/puzpuzpuz/xsync/v4"
-	"github.com/quic-go/quic-go"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -26,6 +25,7 @@ import (
 	"github.com/telepresenceio/telepresence/rpc/v2/agent"
 	"github.com/telepresenceio/telepresence/rpc/v2/manager"
 	tpClient "github.com/telepresenceio/telepresence/v2/pkg/client"
+	"github.com/telepresenceio/telepresence/v2/pkg/client/internal/quicretry"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/k8s"
 	"github.com/telepresenceio/telepresence/v2/pkg/client/portforward"
 	grpcClient "github.com/telepresenceio/telepresence/v2/pkg/grpc/client"
@@ -56,21 +56,8 @@ type client struct {
 	tunnelCount     int32
 	lastActive      int64
 
-	// quicDead is set the first time a QUIC dial, TLS handshake, or stream-open attempt
-	// fails for this agent pod. Once set, the dialer built in dialAgent goes straight to
-	// the port-forward path for the remainder of this AgentPodInfo generation; refresh
-	// clears it whenever the watch reports an updated AgentPodInfo for the pod, so a pod
-	// restart gets a fresh chance.
+	// Suppress repeated QUIC dials while a background probe checks for recovery.
 	quicDead atomic.Bool
-
-	// quicConnMu guards quicConn. It is a dedicated mutex, distinct from the RWMutex
-	// above, because the dialer that reads and writes quicConn runs on a goroutine
-	// managed by grpc-go's connection machinery and must never depend on (or block)
-	// whatever holds the client's main lock.
-	quicConnMu sync.Mutex
-	// quicConn is this agent's cached QUIC connection, reused to open additional streams,
-	// e.g. after grpc's own reconnect machinery redials following a stream failure.
-	quicConn *quic.Conn
 
 	// transport records which transport currently carries the live gRPC connection to
 	// this agent ("quic" or "grpc"), read by Transports() for the status surface. Empty
@@ -190,7 +177,6 @@ func (ac *client) ensureConnect(ctx context.Context) (agent.AgentClient, error) 
 	}
 	if err != nil {
 		ac.transport.Store("")
-		ac.closeQuicConn()
 	}
 	ac.connecting = nil
 	close(attempt.done)
@@ -216,26 +202,18 @@ func (ac *client) dialTimeoutContext(ctx context.Context) (context.Context, cont
 	return context.WithTimeout(ctx, dialTimeout)
 }
 
-// dialAgent establishes the gRPC connection to this agent's API port. When the agent
-// advertises a quic_sni (ai.QuicSni != "") and QUIC hasn't previously failed for it, the
-// dialer handed to grpc tries QUIC first for every connection attempt -- including the ones
-// grpc's own reconnect machinery makes transparently after a transport failure -- and falls
-// back to the Kubernetes port-forward otherwise.
 func (ac *client) dialAgent(dialCtx context.Context, key podKey, ai *manager.AgentPodInfo) (*grpc.ClientConn, agent.AgentClient, error) {
 	pap := portforward.PodAddress{Name: key.name, Namespace: key.namespace, PodID: types.UID(key.uid)}
 	grpcAddr := pap.AddrFor(uint16(ai.ApiPort))
 
-	pfDialer := wrapPortForwardDialer(ac.owner, key, ac.owner.pfDialerFactory(ac.Cluster))
-	dialer := agentDialer(ai.QuicSni, &ac.quicDead, &ac.transport,
-		ac.owner.quicEndpointFor, ac.dialAgentQUIC, pfDialer,
-		func(err error) { clog.Infof(ac, "%s: QUIC dial failed, falling back to port-forward: %v", ac, err) })
+	agentResolver, dialer := ac.agentTransport(key, ai.QuicSni, quicretry.Wait)
 
 	// tokenCredentials attaches the session token, if any, as gRPC metadata on every
 	// call this connection makes -- both the QUIC and port-forward transports share
 	// this one *grpc.ClientConn, so this single DialOption covers both.
 	conn, err := grpcClient.DialGRPC(dialCtx, portforward.K8sPFScheme+":///"+grpcAddr,
 		grpc.WithContextDialer(dialer),
-		grpc.WithResolvers(portforward.NewResolver(ac.Cluster)),
+		grpc.WithResolvers(agentResolver),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 24 * time.Hour, Timeout: 20 * time.Second}),
 		grpc.WithIdleTimeout(0),
 		grpc.WithPerRPCCredentials(tokenCredentials{provider: ac.owner.tokenProvider}),
@@ -339,7 +317,6 @@ func (ac *client) closeClientLocked() {
 		ac.transport.Store("")
 		atomic.StoreInt32(&ac.tunnelCount, 0)
 		go conn.Close()
-		ac.closeQuicConn()
 	}
 }
 
@@ -540,8 +517,7 @@ type clients struct {
 	mcMu sync.RWMutex
 	mc   manager.ManagerClient
 
-	// quicEP lazily fetches and caches the QUIC tunnel endpoint descriptor, at most once
-	// per connector session, the first time an agent that advertises a quic_sni is dialed.
+	// quicEP lazily fetches and caches the QUIC tunnel endpoint descriptor, shared by all agent dials in this session.
 	quicEP quicEndpointCache
 
 	// preferredAddr, when set, returns the forwarder address the manager-bound QUIC

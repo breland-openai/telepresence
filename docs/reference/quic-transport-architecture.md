@@ -127,6 +127,19 @@ every certificate the previous manager signed. Both ends re-fetch (the client it
 CA bundle and client certificate on reconnect, an agent its server certificate over
 its re-established manager session) and converge on the new CA within seconds.
 
+## Forwarder capacity
+
+Each forwarder admits up to `quicTunnel.forwarder.maxFlows` active UDP flows
+(default 4096) and `quicTunnel.forwarder.maxFlowsPerIP` per observed IPv4
+address or IPv6 /64 (default 64). The corresponding environment variables
+are `MAX_FLOWS` and `MAX_FLOWS_PER_IP`. Both must be positive. At either
+limit the forwarder drops new flows, not packets on existing flows.
+
+Count manager and agent connections separately. Clients behind NAT may
+share a source budget. Before increasing the limits, check available UDP
+ports, file descriptors and memory per replica. A flow uses one backend
+socket. The incomplete handshake cache has its own independent limit.
+
 ## Reachability and fallback
 
 * The Helm chart has an opt-in QUIC endpoint: a UDP path to the forwarder plus a
@@ -134,7 +147,9 @@ its re-established manager session) and converge on the new CA within seconds.
   `externalHost` override covers anything else). Default: disabled.
 * The client probes the advertised endpoint concurrently with normal startup. If
   the handshake succeeds within a short budget, new tunnel streams use QUIC;
-  otherwise everything stays on the port-forwarded path.
+  otherwise the port-forwarded path remains available. Transient endpoint or
+  dial failures retry in the background every 45 to 75 seconds, with a fresh
+  delay each time. Disabled and unsupported endpoints do not trigger retries.
 * Fallback is per-connection and silent. Mid-session loss of the QUIC path (for
   example a firewall that starts dropping UDP after idle) moves *new* streams back
   to gRPC; established QUIC streams are torn down like any dropped tunnel stream
@@ -294,13 +309,9 @@ that one connection, so moving *it* moves the entire attachment.
   own -- the forwarder's source-address keying (see "The forwarder" above) forbids
   sharing one socket between connections. The agent's SNI name travels in the
   `AgentPodInfo` the client already watches.
-* Fallback: if the QUIC connection to an agent dies, `agentpf`'s existing reconnect
-  logic dials the Kubernetes port-forward instead. The port-forward machinery is
-  only ever bypassed, never disabled; it remains the reconnect target for the
-  remainder of the session. Caller cancellation is, as always, not a transport
-  failure. After a manager rollout re-issues the CA, the client's manager-endpoint
-  re-probe also clears the per-agent fallback latches so new agent dials re-attempt
-  QUIC.
+* If an agent falls back to a Kubernetes port-forward, the client probes the
+  agent separately. Only a successful TLS handshake triggers a transport
+  change for new RPCs. Existing RPCs drain on their original connection.
 
 Path comparison: the port-forward is client -> apiserver -> kubelet -> agent, one
 TCP connection per agent pod, each subject to HoL blocking and apiserver throughput
