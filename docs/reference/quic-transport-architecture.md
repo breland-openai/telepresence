@@ -127,6 +127,28 @@ every certificate the previous manager signed. Both ends re-fetch (the client it
 CA bundle and client certificate on reconnect, an agent its server certificate over
 its re-established manager session) and converge on the new CA within seconds.
 
+## Forwarder capacity
+
+Each forwarder listens on one UDP port. It opens a backend UDP socket for
+each distinct client address and port. A connection to the manager and a
+connection to an agent use two slots. Multiple streams on the same QUIC
+connection share one slot.
+
+| Helm value | Forwarder environment variable | Default per replica |
+| --- | --- | --- |
+| `quicTunnel.forwarder.maxFlows` | `MAX_FLOWS` | 26,000 total flows |
+| `quicTunnel.forwarder.maxFlowsPerIP` | `MAX_FLOWS_PER_IP` | 4,096 flows per source IPv4 address or IPv6 /64 |
+
+Both settings take positive integers at startup. A gateway or NAT can
+make many clients share one source address. Size the per-source limit for
+the busiest address the forwarder sees. Check memory, file descriptors and
+available UDP source ports before raising the total.
+
+At either limit, the forwarder drops packets that require a new flow.
+It continues to relay existing flows. The sweeper frees idle slots after
+two minutes and removes flows with no backend reply after ten seconds.
+The cache for incomplete handshakes has a separate limit of 4,096 entries.
+
 ## Reachability and fallback
 
 * The Helm chart has an opt-in QUIC endpoint: a UDP path to the forwarder plus a

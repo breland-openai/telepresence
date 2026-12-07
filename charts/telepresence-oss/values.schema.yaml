@@ -794,6 +794,14 @@ properties:
         type: object
         additionalProperties: false
         properties:
+          maxFlows:
+            description: Maximum active UDP flows per forwarder.
+            type: integer
+            minimum: 1
+          maxFlowsPerIP:
+            description: Maximum active UDP flows per source IPv4 address or IPv6 /64.
+            type: integer
+            minimum: 1
           podLabels:
             description: Labels to add to the quic-forwarder Pod.
             type: object

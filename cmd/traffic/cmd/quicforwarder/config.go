@@ -8,6 +8,7 @@
 package quicforwarder
 
 import (
+	"fmt"
 	"log/slog"
 	"net"
 	"reflect"
@@ -24,6 +25,10 @@ import (
 // becomes ready) with no configuration at all; a Helm chart task wires the manager
 // Service DNS name and the two ports into the Deployment.
 type Env struct {
+	// Admission limits are per forwarder, not per manager session.
+	MaxFlows      int `env:"MAX_FLOWS"`
+	MaxFlowsPerIP int `env:"MAX_FLOWS_PER_IP"`
+
 	// ListenPort is the UDP port the forwarder's single client-facing socket
 	// binds to on all interfaces. Matches the chart's quicTunnel.port default
 	// (values.yaml), since today that port is the manager's own QUIC listener;
@@ -76,7 +81,7 @@ func (e *Env) ManagerAddress() string {
 // when envMap is nil (the same convention managerutil.LoadEnv uses, so tests can inject
 // an explicit map while production code just calls LoadEnv(nil)).
 func LoadEnv(envMap map[string]string) (*Env, error) {
-	e := &Env{}
+	e := &Env{MaxFlows: defaultMaxFlows, MaxFlowsPerIP: defaultMaxFlowsPerIP}
 	err := env.ParseWithOptions(e, env.Options{
 		Environment:           envMap,
 		DefaultValueTagName:   "default",
@@ -92,6 +97,9 @@ func LoadEnv(envMap map[string]string) (*Env, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if e.MaxFlows <= 0 || e.MaxFlowsPerIP <= 0 {
+		return nil, fmt.Errorf("MAX_FLOWS and MAX_FLOWS_PER_IP must be positive, got %d and %d", e.MaxFlows, e.MaxFlowsPerIP)
 	}
 	return e, nil
 }

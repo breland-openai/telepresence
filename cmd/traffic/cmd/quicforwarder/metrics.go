@@ -42,6 +42,7 @@ const (
 	// dropFlowCap means a new flow would exceed the total or per-source-IP
 	// flow cap.
 	dropFlowCap
+	dropBackendDial
 	// numDropReasons is a sentinel, not a real reason.
 	numDropReasons
 )
@@ -62,6 +63,8 @@ func (d dropReason) String() string {
 		return "handshake-cap-exceeded"
 	case dropTTLExpired:
 		return "handshake-ttl-expired"
+	case dropBackendDial:
+		return "backend-dial-failed"
 	case dropFlowCap:
 		return "flow-cap-exceeded"
 	default:
@@ -73,8 +76,9 @@ func (d dropReason) String() string {
 // operations are safe for concurrent use. LogSnapshot is how the counters surface, at
 // debug level; Prometheus export is a possible follow-up, not implemented.
 type metrics struct {
-	forwarded atomic.Int64
-	dropped   [numDropReasons]atomic.Int64
+	forwarded         atomic.Int64
+	reportedDialDrops atomic.Int64
+	dropped           [numDropReasons]atomic.Int64
 
 	// frontRcvBuf/frontSndBuf/gro/gso are static for the process's lifetime (set once,
 	// by setBufferInfo, before Serve starts) and carried alongside the counters so a
@@ -115,9 +119,12 @@ func (m *metrics) addDrops(reason dropReason, n int64) {
 	m.dropped[reason].Add(n)
 }
 
-// LogSnapshot logs the current cumulative counters at debug level. It is intended to be
-// called periodically (see forwarder.go's metricsLogInterval), not per packet.
+// LogSnapshot reports cumulative counters and warns once per interval about socket failures.
 func (m *metrics) LogSnapshot(ctx context.Context) {
+	n := m.dropped[dropBackendDial].Load()
+	if prev := m.reportedDialDrops.Swap(n); n > prev {
+		clog.Warnf(ctx, "quic-forwarder: dropped %d datagrams since the last snapshot because backend UDP sockets could not be opened", n-prev)
+	}
 	var b strings.Builder
 	b.WriteString("forwarded=")
 	b.WriteString(strconv.FormatInt(m.forwarded.Load(), 10))

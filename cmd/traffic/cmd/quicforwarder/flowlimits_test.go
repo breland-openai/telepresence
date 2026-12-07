@@ -31,6 +31,38 @@ func newLimitTable(t *testing.T) (*flowTable, uint16) {
 
 var loopback = netip.MustParseAddr("127.0.0.1")
 
+// Exercise the environment-to-socket wiring without provisioning thousands of pods.
+func TestForwarderFlowLimits(t *testing.T) {
+	defaults, err := LoadEnv(map[string]string{})
+	require.NoError(t, err)
+	require.Equal(t, 26_000, defaults.MaxFlows)
+	require.Equal(t, 4096, defaults.MaxFlowsPerIP)
+	for _, key := range []string{"MAX_FLOWS", "MAX_FLOWS_PER_IP"} {
+		for _, bad := range []string{"0", "-1", "invalid"} {
+			_, err = LoadEnv(map[string]string{key: bad})
+			require.Error(t, err, "%s=%s", key, bad)
+		}
+	}
+	env, err := LoadEnv(map[string]string{"LISTEN_PORT": "0", "MAX_FLOWS": "2", "MAX_FLOWS_PER_IP": "1"})
+	require.NoError(t, err)
+	f, err := Listen(env, NewAllowlist(env.BackendPort))
+	require.NoError(t, err)
+	defer f.front.Close()
+	defer f.flows.closeAll()
+	backend, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	defer backend.Close()
+	port := backend.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+	for _, src := range []string{"127.0.0.1:1001", "127.0.0.1:1002", "127.0.0.2:1001", "127.0.0.3:1001"} {
+		f.flows.CreateAndForward(t.Context(), netip.MustParseAddrPort(src), loopback, port, [][]byte{[]byte("x")})
+	}
+	require.Equal(t, 2, f.flows.count())
+	_, ok := f.flows.lookup(netip.MustParseAddrPort("127.0.0.2:1001"))
+	require.True(t, ok, "the second source should get the remaining slot")
+	_, ok = f.flows.lookup(netip.MustParseAddrPort("127.0.0.3:1001"))
+	require.False(t, ok)
+}
+
 func TestFlowTable_TotalCap(t *testing.T) {
 	ft, port := newLimitTable(t)
 	ft.maxFlows = 10
@@ -156,4 +188,17 @@ func TestRoute_HandshakeCacheEntryLimit(t *testing.T) {
 	size = len(r.handshakes)
 	r.mu.Unlock()
 	assert.Equal(t, 1, size)
+}
+
+// A scoped IPv6 address with a nonexistent zone forces a dial failure without
+// exhausting the test process's file descriptors or ephemeral ports.
+func TestBackendDialFailureReleasesAdmission(t *testing.T) {
+	ft, port := newLimitTable(t)
+	ft.maxFlows, ft.maxFlowsPerIP = 1, 1
+	src := netip.MustParseAddrPort("127.0.0.1:9000")
+	batch := [][]byte{[]byte("one"), []byte("two")}
+	require.Zero(t, ft.CreateAndForward(t.Context(), src, netip.MustParseAddr("fe80::1%missing-interface"), port, batch))
+	require.EqualValues(t, 2, ft.metrics.dropped[dropBackendDial].Load())
+	require.Equal(t, 2, ft.CreateAndForward(t.Context(), src, loopback, port, batch))
+	require.Zero(t, ft.metrics.dropped[dropFlowCap].Load())
 }

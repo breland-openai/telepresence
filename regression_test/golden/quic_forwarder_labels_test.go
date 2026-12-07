@@ -63,6 +63,40 @@ func quicForwarderStrictYAML(t *testing.T, template, manifest string) {
 	}
 }
 
+func TestQuicForwarderFlowLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		values        map[string]any
+		total, source string
+	}{
+		{"defaults", map[string]any{}, "26000", "4096"},
+		{"total only", map[string]any{"maxFlows": 8192}, "8192", "4096"},
+		{"source only", map[string]any{"maxFlowsPerIP": 64}, "26000", "64"},
+		{"both", map[string]any{"maxFlows": 32768, "maxFlowsPerIP": 256}, "32768", "256"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := renderChart(t, map[string]any{"quicTunnel": map[string]any{"enabled": true, "forwarder": tc.values}})
+			d := quicForwarderResource(t, out, quicFwdTpl, "Deployment", "quic-forwarder")
+			containers, found, err := unstructured.NestedSlice(d.Object, "spec", "template", "spec", "containers")
+			if err != nil || !found || len(containers) == 0 {
+				t.Fatalf("forwarder containers: %v", err)
+			}
+			env, _, err := unstructured.NestedSlice(containers[0].(map[string]any), "env")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]any{}
+			for _, entry := range env {
+				v := entry.(map[string]any)
+				got[v["name"].(string)] = v["value"]
+			}
+			if got["MAX_FLOWS"] != tc.total || got["MAX_FLOWS_PER_IP"] != tc.source {
+				t.Fatalf("unexpected forwarder limits: %v", got)
+			}
+		})
+	}
+}
+
 func TestQuicForwarderPodLabels(t *testing.T) {
 	const (
 		labelKey   = "example.com/mesh-injection"

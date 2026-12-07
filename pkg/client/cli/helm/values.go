@@ -484,9 +484,11 @@ type QuicTunnelService struct {
 
 // QuicTunnelForwarder configures the quic-forwarder Deployment.
 type QuicTunnelForwarder struct {
-	PodLabels map[string]string         `json:"podLabels,omitzero"`
-	Replicas  *int32                    `json:"replicas,omitzero"`
-	Resources core.ResourceRequirements `json:"resources,omitzero"`
+	MaxFlows      *int                      `json:"maxFlows,omitzero"`
+	MaxFlowsPerIP *int                      `json:"maxFlowsPerIP,omitzero"`
+	PodLabels     map[string]string         `json:"podLabels,omitzero"`
+	Replicas      *int32                    `json:"replicas,omitzero"`
+	Resources     core.ResourceRequirements `json:"resources,omitzero"`
 }
 
 // Rbac controls whether only RBAC resources are rendered, omitting the traffic-manager.

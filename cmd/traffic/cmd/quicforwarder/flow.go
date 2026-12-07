@@ -46,7 +46,7 @@ type flowTable struct {
 
 	batchPools [2]sync.Pool // indexed by whether GRO is enabled
 
-	// Limits, settable by tests before use.
+	// Admission limits are fixed before serving traffic.
 	maxFlows      int
 	maxFlowsPerIP int
 	halfOpenAfter time.Duration
@@ -64,8 +64,8 @@ type flowTable struct {
 }
 
 const (
-	defaultMaxFlows      = 4096
-	defaultMaxFlowsPerIP = 64
+	defaultMaxFlows      = 26_000
+	defaultMaxFlowsPerIP = 4096
 )
 
 // ipKey maps a source address to its per-IP cap bucket: the unmapped address for
@@ -182,6 +182,7 @@ func (t *flowTable) CreateAndForward(ctx context.Context, src netip.AddrPort, ba
 	conn, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(backendAddr))
 	if err != nil {
 		t.release(key)
+		t.metrics.addDrops(dropBackendDial, int64(len(datagrams)))
 		clog.Debugf(ctx, "quic-forwarder: dial backend %s for flow %s failed: %v", backendAddr, src, err)
 		return 0
 	}
