@@ -69,8 +69,10 @@ func TestQuicForwarderFlowLimits(t *testing.T) {
 		values        map[string]any
 		total, source string
 	}{
-		{"defaults", map[string]any{}, "4096", "64"},
-		{"overrides", map[string]any{"maxFlows": 32768, "maxFlowsPerIP": 256}, "32768", "256"},
+		{"defaults", map[string]any{}, "26000", "4096"},
+		{"total only", map[string]any{"maxFlows": 8192}, "8192", "4096"},
+		{"source only", map[string]any{"maxFlowsPerIP": 64}, "26000", "64"},
+		{"both", map[string]any{"maxFlows": 32768, "maxFlowsPerIP": 256}, "32768", "256"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := renderChart(t, map[string]any{"quicTunnel": map[string]any{"enabled": true, "forwarder": tc.values}})

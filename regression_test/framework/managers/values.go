@@ -195,15 +195,18 @@ type ClientDNS struct {
 	PreserveLocalClusterDNSNames []string `json:"preserveLocalClusterDNSNames,omitempty"`
 }
 
-// QuicTunnel is the chart's quicTunnel.* shape, restricted to the keys the
-// catalog configures: whether the listener is enabled, the Service
-// front-ending it, and the externally advertised host/port (unset lets the
-// traffic-manager self-discover both).
+// QuicTunnel contains the chart's quicTunnel settings used by the suites.
 type QuicTunnel struct {
 	Enabled      bool              `json:"enabled,omitempty"`
 	Service      QuicTunnelService `json:"service,omitzero"`
+	Forwarder    QuicForwarder     `json:"forwarder,omitzero"`
 	ExternalHost string            `json:"externalHost,omitempty"`
 	ExternalPort int               `json:"externalPort,omitempty"`
+}
+
+// QuicForwarder configures admission in the forwarder under test.
+type QuicForwarder struct {
+	MaxFlowsPerIP int `json:"maxFlowsPerIP,omitempty"`
 }
 
 // QuicTunnelService is the chart's quicTunnel.service.* shape, restricted to
@@ -571,6 +574,9 @@ func mergeClient(base, over Client) Client {
 func mergeQuicTunnel(base, over QuicTunnel) QuicTunnel {
 	if over.Enabled {
 		base.Enabled = true
+	}
+	if over.Forwarder.MaxFlowsPerIP != 0 {
+		base.Forwarder.MaxFlowsPerIP = over.Forwarder.MaxFlowsPerIP
 	}
 	if over.Service.Type != "" {
 		base.Service.Type = over.Service.Type

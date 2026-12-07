@@ -64,8 +64,8 @@ type flowTable struct {
 }
 
 const (
-	defaultMaxFlows      = 4096
-	defaultMaxFlowsPerIP = 64
+	defaultMaxFlows      = 26_000
+	defaultMaxFlowsPerIP = 4096
 )
 
 // ipKey maps a source address to its per-IP cap bucket: the unmapped address for

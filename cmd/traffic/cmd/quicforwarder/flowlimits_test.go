@@ -35,8 +35,8 @@ var loopback = netip.MustParseAddr("127.0.0.1")
 func TestForwarderFlowLimits(t *testing.T) {
 	defaults, err := LoadEnv(map[string]string{})
 	require.NoError(t, err)
-	require.Equal(t, 4096, defaults.MaxFlows)
-	require.Equal(t, 64, defaults.MaxFlowsPerIP)
+	require.Equal(t, 26_000, defaults.MaxFlows)
+	require.Equal(t, 4096, defaults.MaxFlowsPerIP)
 	for _, key := range []string{"MAX_FLOWS", "MAX_FLOWS_PER_IP"} {
 		for _, bad := range []string{"0", "-1", "invalid"} {
 			_, err = LoadEnv(map[string]string{key: bad})

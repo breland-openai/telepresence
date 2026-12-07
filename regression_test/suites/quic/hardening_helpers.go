@@ -12,6 +12,8 @@ import (
 	"time"
 
 	quicgo "github.com/quic-go/quic-go"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/telepresenceio/telepresence/rpc/v2/manager"
@@ -45,13 +47,25 @@ func tunnelwireArrive(t testing.TB, ctx context.Context, r *rt.Runtime, ns strin
 		t.Fatalf("manager client: %v", err)
 	}
 	t.Cleanup(closeMC)
-	si, err := mc.ArriveAsClient(ctx, &manager.ClientInfo{
+	client := &manager.ClientInfo{
 		Name:      "rtest-tunnelwire",
 		Namespace: ns,
 		InstallId: "rtest-tunnelwire",
 		Product:   "telepresence",
 		Version:   r.Version().String(),
-	})
+	}
+	// On a fresh cluster the namespace watch can lag creation of the app
+	// namespace. Retry only that precondition, before a session exists.
+	deadline := time.Now().Add(tunnelwireReadyWait)
+	si, err := mc.ArriveAsClient(ctx, client)
+	for err != nil && time.Now().Before(deadline) {
+		st := status.Convert(err)
+		if st.Code() != codes.FailedPrecondition || st.Message() != "namespace "+ns+" is not managed" {
+			break
+		}
+		time.Sleep(quicPollInterval)
+		si, err = mc.ArriveAsClient(ctx, client)
+	}
 	if err != nil {
 		t.Fatalf("ArriveAsClient: %v", err)
 	}

@@ -18,16 +18,16 @@ type TunnelwireQuicHardening struct {
 }
 
 func init() {
-	rt.Register(&TunnelwireQuicHardening{}, rt.InArea("quic"), rt.NeedsManager(managers.QuicNodePortAuthPermissive()))
+	spec := managers.QuicNodePortAuthPermissive()
+	spec.Values.QuicTunnel.Forwarder.MaxFlowsPerIP = tunnelwireFlowLimitPerIP
+	rt.Register(&TunnelwireQuicHardening{}, rt.InArea("quic"), rt.NeedsManager(spec))
 }
 
-// tunnelwireFlood is the number of concurrent QUIC connections from one host in the flood
-// test. It is well above the forwarder's per-address flow limit.
-const tunnelwireFlood = 100
-
-// tunnelwireFlowLimitPerIP is the largest number of flows the forwarder keeps for one
-// source address.
-const tunnelwireFlowLimitPerIP = 64
+// Keep the flood small enough for CI and exercise a non-default per-source limit.
+const (
+	tunnelwireFlood          = 100
+	tunnelwireFlowLimitPerIP = 80
+)
 
 // attackStreams opens one stream per element of data on a fresh connection, writes the
 // element, and reports per stream whether the manager closed it within wait.
@@ -151,6 +151,10 @@ func (s *TunnelwireQuicHardening) Test_FlowFloodFromOneHostIsCapped() {
 	for conn := range conns {
 		t.Cleanup(func() { _ = conn.CloseWithError(0, "") })
 	}
+	t.Logf("%d handshakes completed with a per-source limit of %d", established.Load(), tunnelwireFlowLimitPerIP)
+	// Allow for a few slots used by other tests in this suite. A forwarder
+	// stuck at 64 must not pass the upper-bound check alone.
+	s.Greater(int(established.Load()), 64, "the configured limit should admit more than 64 connections")
 	s.LessOrEqual(int(established.Load()), tunnelwireFlowLimitPerIP,
 		"%d of %d connections from one host completed a handshake", established.Load(), tunnelwireFlood)
 }

@@ -38,6 +38,17 @@ func renderCoreChart(t *testing.T, vals map[string]any, withSchema bool) error {
 	return err
 }
 
+func TestQuicForwarderRequiresPositiveLimits(t *testing.T) {
+	for _, key := range []string{"maxFlows", "maxFlowsPerIP"} {
+		for _, invalid := range []any{0, -1, 1.5, "unlimited"} {
+			err := renderCoreChart(t, map[string]any{"quicTunnel": map[string]any{
+				"enabled": true, "forwarder": map[string]any{key: invalid},
+			}}, true)
+			require.ErrorContains(t, err, key)
+		}
+	}
+}
+
 // TestQuicTunnelRequiresSingleManagerReplica pins two defenses against a
 // multi-replica traffic-manager: the values schema pins replicaCount to 1,
 // and the StatefulSet template also refuses replicaCount > 1 without the schema.
