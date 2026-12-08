@@ -11,8 +11,10 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -354,7 +356,11 @@ func testCertAndKeyPEM(t *testing.T) (certPEM, keyPEM []byte) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	template := x509.Certificate{SerialNumber: big.NewInt(1)}
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+	}
 	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, pub, priv)
 	require.NoError(t, err)
 	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
@@ -362,4 +368,89 @@ func testCertAndKeyPEM(t *testing.T) (certPEM, keyPEM []byte) {
 	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
 	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 	return certPEM, keyPEM
+}
+
+func testQuicEndpoint(t *testing.T) *manager.QuicTunnelEndpoint {
+	t.Helper()
+	cert, key := testCertAndKeyPEM(t)
+	return &manager.QuicTunnelEndpoint{
+		Enabled:       true,
+		Host:          "localhost",
+		Port:          7778,
+		CaPem:         cert,
+		ClientCertPem: cert,
+		ClientKeyPem:  key,
+	}
+}
+
+func TestQuicEndpointCache_RenewsOnce(t *testing.T) {
+	// Fake time crosses a full credential lifetime without holding a cluster open.
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		session := &manager.SessionInfo{SessionId: "s"}
+		fc := &fakeManagerClient{ep: testQuicEndpoint(t)}
+		var cache quicEndpointCache
+		get := func() *quicEndpoint { return cache.get(ctx, fc, session, "") }
+		old := get()
+		require.NotNil(t, old)
+		time.Sleep(24*time.Hour - time.Minute - time.Second)
+		require.Same(t, old, get())
+		time.Sleep(time.Second)
+		fc.ep = testQuicEndpoint(t)
+		var wg sync.WaitGroup
+		replies := make([]*quicEndpoint, 32)
+		for i := range replies {
+			wg.Go(func() { replies[i] = get() })
+		}
+		wg.Wait()
+		require.NotNil(t, replies[0])
+		require.NotSame(t, old, replies[0])
+		for _, r := range replies {
+			require.Same(t, replies[0], r)
+		}
+		require.EqualValues(t, 2, fc.calls)
+		time.Sleep(time.Minute + time.Second)
+		require.Same(t, replies[0], get())
+		require.True(t, time.Now().Before(replies[0].cert.Leaf.NotAfter))
+	})
+}
+
+func TestQuicEndpointCache_RefreshFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fc := &fakeManagerClient{ep: testQuicEndpoint(t)}
+		var cache quicEndpointCache
+		get := func() *quicEndpoint { return cache.get(t.Context(), fc, &manager.SessionInfo{SessionId: "s"}, "") }
+		old := get()
+		require.NotNil(t, old)
+		time.Sleep(24*time.Hour - 5*time.Second)
+		fc.err = status.Error(codes.Unavailable, "retry")
+		require.Same(t, old, get())
+		time.Sleep(5 * time.Second)
+		require.Nil(t, get()) // expired even though the retry timer has not fired
+		require.EqualValues(t, 2, fc.calls)
+		fc.err = nil
+		time.Sleep(15 * time.Second)
+		require.Nil(t, get()) // manager returned the same expired certificate
+		require.EqualValues(t, 3, fc.calls)
+		fc.ep = testQuicEndpoint(t)
+		time.Sleep(15 * time.Second)
+		require.NotNil(t, get())
+		require.EqualValues(t, 4, fc.calls)
+	})
+}
+
+func TestQuicEndpointCache_DoesNotReuseAfterDenial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fc := &fakeManagerClient{ep: testQuicEndpoint(t)}
+		var cache quicEndpointCache
+		get := func() *quicEndpoint { return cache.get(t.Context(), fc, &manager.SessionInfo{SessionId: "s"}, "") }
+		require.NotNil(t, get())
+		time.Sleep(24*time.Hour - time.Minute)
+		fc.err = status.Error(codes.PermissionDenied, "denied")
+		require.Nil(t, get())
+		fc.err = nil
+		cache.reset()
+		require.NotNil(t, get()) // explicit manager recovery bypasses the retry delay
+		require.EqualValues(t, 3, fc.calls)
+	})
 }

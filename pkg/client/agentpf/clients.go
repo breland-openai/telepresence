@@ -540,8 +540,7 @@ type clients struct {
 	mcMu sync.RWMutex
 	mc   manager.ManagerClient
 
-	// quicEP lazily fetches and caches the QUIC tunnel endpoint descriptor, at most once
-	// per connector session, the first time an agent that advertises a quic_sni is dialed.
+	// quicEP shares the current manager descriptor across agent connections.
 	quicEP quicEndpointCache
 
 	// preferredAddr, when set, returns the forwarder address the manager-bound QUIC
@@ -902,10 +901,7 @@ func (s *clients) preferredQuicAddr() string {
 	return f()
 }
 
-// quicEndpointFor returns the traffic-manager's QUIC tunnel endpoint descriptor for agent
-// connections, fetching and caching it (including negative results) on first use. Returns
-// nil when QUIC isn't usable this session, or when no manager client is available yet (in
-// which case the fetch is left unattempted rather than cached as a false negative).
+// quicEndpointFor returns a usable descriptor or nil to select port-forward.
 func (s *clients) quicEndpointFor(ctx context.Context) *quicEndpoint {
 	return s.quicEP.get(ctx, s.managerClient(), s.session, s.preferredQuicAddr())
 }
