@@ -60,7 +60,7 @@ func (e *quicEndpoint) tlsConfig(sni string) *tls.Config {
 // fetchQuicEndpoint fetches and parses the traffic-manager's QUIC tunnel endpoint
 // descriptor. It returns nil whenever the endpoint cannot be used for agent connections
 // (older manager, disabled, or a malformed descriptor); every such case is logged at debug
-// or info, never above, because the port-forward path is always fully functional.
+// or info. A nil endpoint without an error means QUIC is disabled or unsupported.
 //
 // preferredAddr, when non-empty, is used as the forwarder address in place of the
 // descriptor's own host/port: it is the winning candidate the manager-bound QUIC tunnel
@@ -75,31 +75,35 @@ func fetchQuicEndpoint(
 	session *manager.SessionInfo,
 	preferredAddr string,
 	cache tls.ClientSessionCache,
-) *quicEndpoint {
+) (*quicEndpoint, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, quicDialTimeout)
 	defer cancel()
 	ep, err := mc.GetQuicTunnelEndpoint(dialCtx, session)
 	if err != nil {
 		if status.Code(err) == codes.Unimplemented {
 			clog.Debug(ctx, "traffic-manager does not implement GetQuicTunnelEndpoint; agent connections will use port-forward")
-		} else {
-			clog.Debugf(ctx, "unable to fetch QUIC tunnel endpoint for agent connections: %v", err)
+			return nil, nil
 		}
-		return nil
+		clog.Debugf(ctx, "unable to fetch QUIC tunnel endpoint for agent connections: %v", err)
+		return nil, err
 	}
 	if !ep.Enabled {
 		clog.Debug(ctx, "traffic-manager has no QUIC tunnel endpoint exposed; agent connections will use port-forward")
-		return nil
+		return nil, nil
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(ep.CaPem) {
 		clog.Info(ctx, "unable to use QUIC tunnel endpoint for agent connections: no valid CA certificate in descriptor")
-		return nil
+		return nil, fmt.Errorf("no valid QUIC CA certificate")
 	}
 	cert, err := tls.X509KeyPair(ep.ClientCertPem, ep.ClientKeyPem)
 	if err != nil {
 		clog.Infof(ctx, "unable to use QUIC tunnel endpoint for agent connections: invalid client certificate: %v", err)
-		return nil
+		return nil, err
+	}
+	if !time.Now().Before(cert.Leaf.NotAfter) {
+		clog.Debug(ctx, "manager returned an expired QUIC client certificate")
+		return nil, fmt.Errorf("expired QUIC client certificate")
 	}
 	alpn := ep.Alpn
 	if alpn == "" {
@@ -115,15 +119,12 @@ func fetchQuicEndpoint(
 		cert:  cert,
 		alpn:  alpn,
 		cache: cache,
-	}
+	}, nil
 }
 
-// quicEndpointCache lazily fetches the QUIC tunnel endpoint descriptor at most once per
-// connector session (on the first dial of an agent that advertises a quic_sni), and caches
-// the result -- including the negative result of an unimplemented/disabled/broken
-// descriptor -- so that no later agent dial ever repeats the RPC. If no manager client is
-// available yet (the agent watch races the very start of the session), the fetch is left
-// unattempted rather than cached as a false negative; the next agent dial tries again.
+// quicEndpointCache shares the manager descriptor across agent dials. Refresh
+// on demand just before the client certificate expires. Never interrupt a live
+// connection or extend the certificate lifetime.
 //
 // cache is the tls.ClientSessionCache attached to every quicEndpoint this fetches, so a
 // reconnect to any agent within the same connector session can resume its TLS session
@@ -132,23 +133,47 @@ func fetchQuicEndpoint(
 // reset(): a stale ticket for a since-restarted manager's CA simply fails to resume and
 // falls back to a full handshake against the fresh CA that reset's caller just fetched.
 type quicEndpointCache struct {
-	mu    sync.Mutex
-	ep    *quicEndpoint
-	set   bool
-	cache tls.ClientSessionCache
+	mu          sync.Mutex
+	ep          *quicEndpoint
+	unavailable bool
+	refreshAt   time.Time
+	cache       tls.ClientSessionCache
 }
 
 func (c *quicEndpointCache) get(ctx context.Context, mc manager.ManagerClient, session *manager.SessionInfo, preferredAddr string) *quicEndpoint {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.set {
-		return c.ep
-	}
-	if mc == nil {
+	if c.unavailable {
 		return nil
 	}
-	c.ep = fetchQuicEndpoint(ctx, mc, session, preferredAddr, c.cache)
-	c.set = true
+	// Serialize refreshes across agents. Only an explicit negative answer
+	// disables QUIC for the session; temporary errors get a short backoff.
+	if mc != nil && !time.Now().Before(c.refreshAt) {
+		ep, err := fetchQuicEndpoint(ctx, mc, session, preferredAddr, c.cache)
+		switch {
+		case err != nil:
+			c.refreshAt = time.Now().Add(15 * time.Second)
+			switch status.Code(err) {
+			case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled:
+				// A still-valid certificate can bridge a transient RPC failure.
+			default:
+				c.ep = nil
+			}
+		case ep == nil:
+			c.unavailable = true
+			c.ep = nil
+		default:
+			c.ep = ep
+			// Leave time for the handshake, but avoid refreshing on every
+			// dial if the manager issues short-lived certificates.
+			expiry := ep.cert.Leaf.NotAfter
+			c.refreshAt = expiry.Add(-min(time.Minute, time.Until(expiry)/2))
+		}
+	}
+	// A failed refresh can finish after the old certificate expired.
+	if c.ep != nil && !time.Now().Before(c.ep.cert.Leaf.NotAfter) {
+		c.ep = nil
+	}
 	return c.ep
 }
 
@@ -160,7 +185,8 @@ func (c *quicEndpointCache) get(ctx context.Context, mc manager.ManagerClient, s
 func (c *quicEndpointCache) reset() {
 	c.mu.Lock()
 	c.ep = nil
-	c.set = false
+	c.unavailable = false
+	c.refreshAt = time.Time{}
 	c.mu.Unlock()
 }
 
