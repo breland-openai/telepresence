@@ -201,3 +201,31 @@ func TestCreateSharedServiceWithLocalKubeLimit(t *testing.T) {
 		})
 	}
 }
+
+// Force client-go to reject a physical lookup before sending any request.
+// A live API server cannot deterministically induce this local error.
+func TestPrimaryAgentRateLimitBeforePublication(t *testing.T) {
+	cfg := sidecarArrivalConfig(agentconfig.ReplacePolicyIntercept)
+	pod := sidecarArrivalPod(t, "app-0", "physical", cfg)
+	f := newSidecarArrivalFixture(t, pod)
+	f.watcher.Store(cfg)
+	_, st := newServiceInterceptState(t)
+	st.backgroundCtx = f.ctx
+	st.clients.Store("client", newClientSessionState(f.ctx, "client", &rpc.ClientInfo{Name: "client"}, time.Now()))
+	st.agents.Store("agent", &AgentSession{AgentInfo: &rpc.AgentInfo{Name: "app", Namespace: "testing", PodName: pod.Name, PodUid: string(pod.UID)}})
+	live, requests := kubeClientWithRefusals(t, 3, nil, nil)
+	ctx := k8sapi.WithK8sInterface(f.ctx, &sidecarPodLookupClient{Interface: f.client, lookup: func(ctx context.Context, ns, name string) (*core.Pod, error) {
+		return live.CoreV1().Pods(ns).Get(ctx, name, meta.GetOptions{})
+	}})
+	ctx = managerutil.WithEnv(ctx, &managerutil.Env{AgentInjectPolicy: agentconfig.OnDemand, AgentArrivalTimeout: 4 * time.Second, EnabledWorkloadKinds: k8sapi.Kinds{k8sapi.DeploymentKind}})
+	req := &rpc.CreateInterceptRequest{Session: &rpc.SessionInfo{SessionId: "client"}, InterceptSpec: &rpc.InterceptSpec{
+		Name: "example", Mechanism: "tcp", Agent: "app", Namespace: "testing", WorkloadKind: "Deployment", NoDefaultPort: true, ContainerName: "echo",
+	}}
+	_, created, err := st.AddIntercept(ctx, req)
+	require.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
+	require.Nil(t, created)
+	require.Zero(t, requests.Load())
+	_, exists := st.GetIntercept("client:example")
+	require.False(t, exists)
+	require.Zero(t, f.watcher.drops.Load())
+}

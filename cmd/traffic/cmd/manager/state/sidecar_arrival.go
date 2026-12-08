@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	events "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,6 +23,7 @@ import (
 	"github.com/telepresenceio/telepresence/v2/pkg/agentconfig"
 	"github.com/telepresenceio/telepresence/v2/pkg/annotation"
 	"github.com/telepresenceio/telepresence/v2/pkg/cache"
+	"github.com/telepresenceio/telepresence/v2/pkg/eventwatch"
 	"github.com/telepresenceio/telepresence/v2/pkg/k8sapi"
 	"github.com/telepresenceio/telepresence/v2/pkg/tunnel"
 )
@@ -49,6 +52,7 @@ type sidecarAgentWaitGroup struct {
 	sequence   uint64
 	latest     *sidecarAgentWait
 	successful map[sidecarAgentWaitConfig]struct{}
+	verifying  map[sidecarVerificationKey]*sidecarVerification
 }
 
 type sidecarAgentWaitConfig struct {
@@ -216,7 +220,7 @@ func (s *State) cachedSidecarAgents(
 ) (*agentconfig.Sidecar, string, []*AgentSession) {
 	mm := mutator.GetMap(ctx)
 	cfg := mm.Get(wl.GetName(), wl.GetNamespace())
-	if cfg == nil || cfg.AgentImage != managerutil.GetAgentImage(ctx) || serviceScopedIntercept(spec) && !sidecarClaimsService(cfg, spec) {
+	if cfg == nil || cfg.AgentImage != managerutil.GetAgentImage(ctx) || namesService(spec) && !sidecarClaimsService(cfg, spec) {
 		return nil, "", nil
 	}
 	if enabled, err := checkInterceptAnnotations(ctx, wl); err != nil || !enabled || s.ValidateAgentImage(cfg.AgentImage, extended) != nil {
@@ -224,7 +228,7 @@ func (s *State) cachedSidecarAgents(
 	}
 	if spec != nil {
 		cn, err := interceptConfigContainer(cfg, spec)
-		if err != nil || cn.Replace != rp {
+		if err != nil || cn.Replace != rp || checkHostNetwork(ctx, wl, cfg, spec, rp) != nil {
 			return nil, "", nil
 		}
 	}
@@ -234,7 +238,7 @@ func (s *State) cachedSidecarAgents(
 	}
 	pods := mm.VerifiedPods(wl, encoded)
 	if len(pods) == 0 || ctx.Err() != nil {
-		return nil, "", nil
+		return cfg, encoded, nil
 	}
 	matching := s.LoadMatchingAgents(func(_ tunnel.SessionID, a *AgentSession) bool {
 		uid := k8stypes.UID(a.PodUid)
@@ -298,4 +302,126 @@ func (s *State) dropAgentConfig(ctx context.Context, wl k8sapi.Workload, expecte
 			clog.Errorf(ctx, "failed to request removal of agents from %s: %v", wl, err)
 		}
 	}
+}
+
+// Sharing stops at physical verification. Every caller still validates its
+// own spec, expands services, checks conflicts and publishes independently.
+type sidecarVerificationKey struct {
+	uid             k8stypes.UID
+	version, config string
+}
+
+type sidecarVerification struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	agents  []*AgentSession
+	outcome sidecarAgentWaitOutcome
+	err     error
+}
+
+func (s *State) verifyExistingSidecar(ctx context.Context, wait *sidecarAgentWait, sc *agentconfig.Sidecar, config string) ([]*AgentSession, sidecarAgentWaitOutcome, error) {
+	wl, g := wait.work, wait.group
+	key := sidecarVerificationKey{wl.GetUID(), wl.GetResourceVersion(), config}
+	g.Lock()
+	call := g.verifying[key]
+	if call == nil {
+		// The operation belongs to all waiters, not to the first RPC.
+		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), managerutil.GetEnv(ctx).AgentArrivalTimeout)
+		call = &sidecarVerification{done: make(chan struct{}), cancel: cancel}
+		if g.verifying == nil {
+			g.verifying = make(map[sidecarVerificationKey]*sidecarVerification)
+		}
+		g.verifying[key] = call
+		go s.runSidecarVerification(shared, g, key, call, wl, sc)
+	}
+	call.waiters++
+	g.Unlock()
+
+	select {
+	case <-ctx.Done():
+		g.Lock()
+		call.waiters--
+		if call.waiters == 0 && g.verifying[key] == call {
+			delete(g.verifying, key)
+			call.cancel()
+		}
+		g.Unlock()
+		return nil, sidecarAgentWaitUnqualified, ctx.Err()
+	case <-call.done:
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, sidecarAgentWaitUnqualified, err
+	}
+	if call.err != nil {
+		return nil, call.outcome, call.err
+	}
+	if !sameSidecarConfig(ctx, wl, config) {
+		return nil, sidecarAgentWaitPreserve, status.Error(codes.Unavailable, "agent configuration changed during verification")
+	}
+	agents := make([]*AgentSession, 0, len(call.agents))
+	for _, a := range call.agents {
+		if s.GetAgent(a.sessionID()) == a {
+			agents = append(agents, a)
+		}
+	}
+	if len(agents) == 0 {
+		return nil, sidecarAgentWaitPreserve, status.Error(codes.Unavailable, "agent session changed during verification")
+	}
+	return agents, sidecarAgentWaitSucceeded, nil
+}
+
+func sameSidecarConfig(ctx context.Context, wl k8sapi.Workload, config string) bool {
+	current := mutator.GetMap(ctx).Get(wl.GetName(), wl.GetNamespace())
+	if current == nil {
+		return false
+	}
+	encoded, err := agentconfig.MarshalTight(current)
+	return err == nil && encoded == config
+}
+
+func (s *State) runSidecarVerification(
+	ctx context.Context, g *sidecarAgentWaitGroup, key sidecarVerificationKey, call *sidecarVerification, wl k8sapi.Workload, sc *agentconfig.Sidecar,
+) {
+	defer func() {
+		if v := recover(); v != nil {
+			clog.Errorf(ctx, "panic verifying sidecar for %s: %v", wl, v)
+			call.err = status.Error(codes.Internal, "failed to verify sidecar")
+			call.outcome = sidecarAgentWaitPreserve
+		}
+		g.Lock()
+		if g.verifying[key] == call {
+			delete(g.verifying, key)
+		}
+		g.Unlock()
+		call.cancel()
+		close(call.done)
+	}()
+	warnings, err := eventwatch.WatchWarnings(ctx, k8sapi.GetK8sInterface(ctx), wl.GetNamespace(), wl.GetName())
+	switch {
+	case err != nil:
+		call.err = err
+	case !sameSidecarConfig(ctx, wl, key.config):
+		call.err = status.Error(codes.Unavailable, "agent configuration changed before verification")
+	default:
+		call.agents, call.outcome, call.err = s.verifySidecar(ctx, wl, sc, key.config, warnings)
+	}
+}
+
+func (s *State) verifySidecar(
+	ctx context.Context, wl k8sapi.Workload, sc *agentconfig.Sidecar, config string, warnings <-chan *events.Event,
+) ([]*AgentSession, sidecarAgentWaitOutcome, error) {
+	if err := mutator.GetMap(ctx).EvictPodsWithAgentConfigMismatch(ctx, wl, sc); err != nil {
+		clog.Errorf(ctx, "failed to inactivate pods: %v", err)
+		return nil, sidecarAgentWaitPreserve, err
+	}
+	as, err := s.waitForSidecarAgent(ctx, wl, sc.AgentName, sc.Namespace, config, warnings)
+	if err != nil {
+		if managerutil.IsKubeRateLimitDeadline(err) {
+			return nil, sidecarAgentWaitPreserve, err
+		}
+		return nil, sidecarAgentWaitFailed, err
+	}
+	sortAgents(as)
+	return as, sidecarAgentWaitSucceeded, nil
 }
