@@ -991,3 +991,114 @@ func TestSidecarPodCheckMetricsCountLiveDecisions(t *testing.T) {
 	}
 	assertSidecarPodCheckMetrics(t, f.state, 0, 1, 1)
 }
+
+// A real cluster can't deterministically hold the first Pod GET while every
+// concurrent caller joins it, then cancel exactly one of the requests.
+func TestConcurrentSidecarVerification(t *testing.T) {
+	for _, mode := range []string{"share", "cancel leader", "cancel follower", "retire agent", "change config"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := sidecarArrivalConfig(agentconfig.ReplacePolicyIntercept)
+			pod := sidecarArrivalPod(t, "app-0", "physical", cfg)
+			f := newSidecarArrivalFixture(t, pod)
+			f.work.ResourceVersion = "1"
+			f.watcher.Store(cfg)
+			id := AgentSessionID(string(pod.UID))
+			agent := newAgentSessionState(f.ctx, id, &rpc.AgentInfo{Name: "app", Namespace: "testing", PodName: pod.Name, PodUid: string(pod.UID), Kind: "Deployment"}, time.Now())
+			f.state.agents.Store(id, agent)
+			release := make(chan struct{})
+			started := make(chan struct{})
+			var reads atomic.Int32
+			client := &sidecarPodLookupClient{Interface: f.client, lookup: func(ctx context.Context, _, _ string) (*core.Pod, error) {
+				if reads.Add(1) == 1 {
+					close(started)
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-release:
+					}
+				}
+				return pod.DeepCopy(), nil
+			}}
+			ctx := k8sapi.WithK8sInterface(f.ctx, client)
+			ctx = managerutil.WithEnv(ctx, &managerutil.Env{AgentInjectPolicy: agentconfig.OnDemand, AgentArrivalTimeout: 4 * time.Second, CachedPodChecks: true})
+			start := func(c context.Context) <-chan sidecarArrivalResult {
+				result := make(chan sidecarArrivalResult, 1)
+				go func() {
+					_, agents, err := f.state.ensureAgent(c, k8sapi.Deployment(f.work), false, false, nil, agentconfig.ReplacePolicyIntercept)
+					result <- sidecarArrivalResult{agents, err}
+				}()
+				return result
+			}
+			first, cancelFirst := context.WithCancel(ctx)
+			defer cancelFirst()
+			leader := start(first)
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("no physical check")
+			}
+			second, cancelSecond := context.WithCancel(ctx)
+			defer cancelSecond()
+			follower := start(second)
+			const count = 24
+			others := make([]<-chan sidecarArrivalResult, 0, count+2)
+			for range count {
+				others = append(others, start(ctx))
+			}
+			require.Eventually(t, func() bool {
+				v, ok := f.state.sidecarAgentWaits.Load(sidecarAgentWaitKey{name: "app", namespace: "testing"})
+				if !ok {
+					return false
+				}
+				g := v.(*sidecarAgentWaitGroup)
+				g.Lock()
+				defer g.Unlock()
+				for _, call := range g.verifying {
+					if call.waiters == count+2 {
+						return true
+					}
+				}
+				return false
+			}, time.Second, time.Millisecond)
+			switch mode {
+			case "cancel leader":
+				cancelFirst()
+				require.Error(t, sidecarResult(t, leader).err)
+			case "cancel follower":
+				cancelSecond()
+				require.ErrorIs(t, sidecarResult(t, follower).err, context.Canceled)
+			case "retire agent":
+				f.state.agents.LoadAndDelete(id)
+			case "change config":
+				f.watcher.Store(sidecarArrivalConfig(agentconfig.ReplacePolicyContainer))
+			}
+			close(release)
+			if mode != "cancel leader" {
+				others = append(others, leader)
+			}
+			if mode != "cancel follower" {
+				others = append(others, follower)
+			}
+			for _, ch := range others {
+				got := sidecarResult(t, ch)
+				if mode == "retire agent" || mode == "change config" {
+					require.Error(t, got.err)
+					require.Empty(t, got.agents)
+				} else {
+					require.NoError(t, got.err)
+					require.Len(t, got.agents, 1)
+					require.Same(t, agent, got.agents[0])
+				}
+			}
+			expected := int32(1)
+
+			require.Equal(t, expected, reads.Load())
+			require.Len(t, f.watcher.attempts, int(expected))
+			sidecarWaitsRetired(t, f.state)
+			if mode == "share" {
+				require.NoError(t, sidecarResult(t, start(ctx)).err)
+				require.EqualValues(t, 2, reads.Load(), "a later request must verify again")
+			}
+		})
+	}
+}

@@ -1002,8 +1002,12 @@ func (s *State) AddIntercept(ctx context.Context, cir *rpc.CreateInterceptReques
 	} else {
 		primaryConfig, primaryAgents, err = s.ensureAgent(ctx, wl, s.isExtended(spec), false, spec, rp)
 		if err != nil {
-			if serviceScopedIntercept(spec) && managerutil.IsKubeRateLimitDeadline(err) {
-				return nil, nil, serviceVerificationFailure(err, wl)
+			// SharedService isn't set until after primary verification succeeds.
+			if managerutil.IsKubeRateLimitDeadline(err) {
+				if ctx.Err() != nil {
+					return nil, nil, status.FromContextError(ctx.Err()).Err()
+				}
+				return nil, nil, status.Errorf(codes.Unavailable, "Kubernetes client rate limit prevented agent verification for %s. Retry the intercept with backoff: %v", wl, err)
 			}
 			return nil, nil, err
 		}
@@ -1299,12 +1303,24 @@ func (s *State) ensureAgent(parentCtx context.Context, wl k8sapi.Workload, exten
 	defer cancel()
 
 	if managerutil.GetEnv(ctx).CachedPodChecks {
-		if sc, encoded, as := s.cachedSidecarAgents(ctx, wl, spec, extended, rp); len(as) > 0 {
+		sc, encoded, as := s.cachedSidecarAgents(ctx, wl, spec, extended, rp)
+		if len(as) > 0 {
 			cfgJSON, waitOutcome = encoded, sidecarAgentWaitSucceeded
 			s.sidecarPodChecks.hit.Add(1)
 			return sc, as, nil
 		}
 		s.sidecarPodChecks.fallback.Add(1)
+		// Only share a read of an already configured workload. A caller
+		// that needs any config change must take the normal update path.
+		if sc != nil && wl.GetUID() != "" && wl.GetResourceVersion() != "" {
+			cfgJSON = encoded
+			var err error
+			as, waitOutcome, err = s.verifyExistingSidecar(ctx, wait, sc, encoded)
+			if err != nil {
+				return nil, nil, err
+			}
+			return sc, as, nil
+		}
 	} else {
 		s.sidecarPodChecks.disabled.Add(1)
 	}
@@ -1322,21 +1338,11 @@ func (s *State) ensureAgent(parentCtx context.Context, wl k8sapi.Workload, exten
 	if err != nil {
 		return nil, nil, err
 	}
-	waitOutcome = sidecarAgentWaitPreserve
-	err = mutator.GetMap(ctx).EvictPodsWithAgentConfigMismatch(ctx, wl, sc)
+	as, outcome, err := s.verifySidecar(ctx, wl, sc, cfgJSON, failedCreateCh)
+	waitOutcome = outcome
 	if err != nil {
-		clog.Errorf(ctx, "failed to inactivate pods: %v", err)
 		return nil, nil, err
 	}
-	as, err := s.waitForSidecarAgent(ctx, wl, sc.AgentName, sc.Namespace, cfgJSON, failedCreateCh)
-	if err != nil {
-		if !managerutil.IsKubeRateLimitDeadline(err) {
-			waitOutcome = sidecarAgentWaitFailed
-		}
-		return nil, nil, err
-	}
-	waitOutcome = sidecarAgentWaitSucceeded
-	sortAgents(as)
 	return sc, as, nil
 }
 
