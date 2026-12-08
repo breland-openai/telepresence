@@ -397,7 +397,7 @@ func (s *State) runSidecarVerification(
 		call.cancel()
 		close(call.done)
 	}()
-	warnings, err := eventwatch.WatchWarnings(ctx, k8sapi.GetK8sInterface(ctx), wl.GetNamespace(), wl.GetName())
+	warnings, err := watchSidecarWarnings(ctx, wl)
 	switch {
 	case err != nil:
 		call.err = err
@@ -424,4 +424,10 @@ func (s *State) verifySidecar(
 	}
 	sortAgents(as)
 	return as, sidecarAgentWaitSucceeded, nil
+}
+
+func watchSidecarWarnings(ctx context.Context, wl k8sapi.Workload) (<-chan *events.Event, error) {
+	return eventwatch.WatchWarningsMatching(ctx, k8sapi.GetK8sInterface(ctx), wl.GetNamespace(), wl.GetName(), func(e *events.Event) bool {
+		return mutator.WarningTargetsWorkload(ctx, wl, e.Regarding)
+	})
 }

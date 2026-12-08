@@ -1325,7 +1325,7 @@ func (s *State) ensureAgent(parentCtx context.Context, wl k8sapi.Workload, exten
 		s.sidecarPodChecks.disabled.Add(1)
 	}
 
-	failedCreateCh, err := eventwatch.WatchWarnings(ctx, k8sapi.GetK8sInterface(ctx), wl.GetNamespace(), wl.GetName())
+	failedCreateCh, err := watchSidecarWarnings(ctx, wl)
 	if err != nil {
 		return nil, nil, err
 	}
