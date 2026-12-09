@@ -5,6 +5,7 @@ import (
 	"io"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/blang/semver/v4"
@@ -382,4 +383,97 @@ func testAgentRecoversStalledInterceptReview(t *testing.T, concurrentHeartbeatFa
 	}
 	require.Zero(t, mgr.depart.Load(), "recovery must not explicitly remove the agent session")
 	require.False(t, readinessMarkerExists(ctx))
+}
+
+type redialTestState struct{ *sessionRecoveryState }
+
+func (*redialTestState) AgentConfig() *agentconfig.Sidecar {
+	return &agentconfig.Sidecar{WatchRetryInterval: 10 * time.Second}
+}
+
+// A real rollout cannot reliably pin just the original connection to a retired
+// manager while every new connection succeeds.
+func TestAgentRedialsAfterRepeatedRepairFailures(t *testing.T) {
+	for _, name := range []string{"empty", "active"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				testAgentRedialsAfterRepairFailures(t, name == "active")
+			})
+		})
+	}
+}
+
+func testAgentRedialsAfterRepairFailures(t *testing.T, active bool) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(interceptReadinessContext(t))
+	defer cancel()
+	streams := make(chan *fakeInterceptReadinessStream[rpc.InterceptInfoDelta], 2)
+	repairCalls := 0
+	manager := func() *sessionRecoveryManager {
+		return &sessionRecoveryManager{
+			arrive: func(context.Context) error { return nil },
+			remain: func(context.Context) error { return nil },
+			delta: func(ctx context.Context) grpc.ServerStreamingClient[rpc.InterceptInfoDelta] {
+				stream := newFakeInterceptReadinessStream[rpc.InterceptInfoDelta](ctx)
+				streams <- stream
+				return stream
+			},
+		}
+	}
+	old, replacement := manager(), manager()
+	old.repair = func(context.Context) error {
+		repairCalls++
+		return status.Error(codes.Unavailable, "retired manager")
+	}
+	var conns []*grpc.ClientConn
+	factory := NewExtendedManagerClient
+	defer func() { NewExtendedManagerClient = factory }()
+	NewExtendedManagerClient = func(conn *grpc.ClientConn, _ rpc.ManagerClient) rpc.ManagerClient {
+		conns = append(conns, conn)
+		if len(conns) == 1 {
+			return old
+		}
+		return replacement
+	}
+	var applied []*rpc.InterceptInfo
+	state := &redialTestState{&sessionRecoveryState{handle: func(_ context.Context, snapshot []*rpc.InterceptInfo) []*rpc.ReviewInterceptRequest {
+		applied = snapshot
+		return nil
+	}}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		TalkToManagerLoop(ctx, state, &rpc.AgentInfo{PodUid: "pod-uid"})
+	}()
+	first := <-streams
+	initial := &rpc.InterceptInfoDelta{}
+	if active {
+		initial.Upserts = map[string]*rpc.InterceptInfo{"old": {Id: "old", Disposition: rpc.InterceptDispositionType_ACTIVE}}
+	}
+	first.values <- initial
+	synctest.Wait()
+	require.True(t, readinessMarkerExists(ctx))
+	start := time.Now()
+	first.errors <- io.EOF
+	synctest.Wait()
+	require.False(t, readinessMarkerExists(ctx))
+	select {
+	case second := <-streams:
+		require.Less(t, time.Since(start), 35*time.Second)
+		require.Equal(t, 2, repairCalls)
+		require.Len(t, conns, 2)
+		require.NotSame(t, conns[0], conns[1])
+		require.Zero(t, old.depart.Load())
+		require.False(t, readinessMarkerExists(ctx))
+		second.values <- &rpc.InterceptInfoDelta{Upserts: map[string]*rpc.InterceptInfo{"fresh": {Id: "fresh"}}}
+		synctest.Wait()
+		require.True(t, readinessMarkerExists(ctx))
+		require.Len(t, applied, 1)
+		require.Equal(t, "fresh", applied[0].Id)
+	case <-time.After(35 * time.Second):
+		t.Fatal("agent kept repairing the retired connection")
+	}
+	cancel()
+	<-done
+	require.EqualValues(t, 1, replacement.depart.Load())
 }

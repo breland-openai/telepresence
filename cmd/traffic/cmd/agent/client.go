@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/blang/semver/v4"
+	"github.com/cenkalti/backoff/v4"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -57,6 +59,8 @@ const (
 	managerRegistrationTimeout   = 30 * time.Second
 	managerSessionRPCTimeout     = 10 * time.Second
 	managerHeartbeatFailureLimit = 3
+	managerRepairFailureLimit    = 2
+	managerRedialJitter          = 5 * time.Second
 )
 
 type interceptReadiness struct {
@@ -306,13 +310,17 @@ func TalkToManager(ctx context.Context, address string, info *rpc.AgentInfo, sta
 	})
 	snapshots := make(chan interceptSnapshot, 1)
 	wg.Go("interceptWatch", func(ctx context.Context) error {
-		return interceptWatchLoop(ctx, manager, session, info, snapshots, retryInterval, readiness, func() {
+		err := interceptWatchLoop(ctx, manager, session, info, snapshots, retryInterval, readiness, func() {
 			state.ResetSessionAuthorizer()
 			select {
 			case refreshQuicCert <- struct{}{}:
 			default:
 			}
 		})
+		if status.Code(err) == codes.Unavailable {
+			return recoverSession(err)
+		}
+		return err
 	})
 	wg.Go("handleIntercept", func(ctx context.Context) error {
 		err := handleInterceptLoop(ctx, manager, session, snapshots, state, readiness)
@@ -371,6 +379,7 @@ func interceptWatchLoop(
 ) error {
 	// Call WatchIntercepts and publish the snapshots on the channel
 	snapMap := make(map[string]*rpc.InterceptInfo)
+	repairFailures := 0
 	reconnectAgent := func() error {
 		if err := readiness.setUnsynchronized(ctx); err != nil {
 			return err
@@ -382,8 +391,24 @@ func interceptWatchLoop(
 			Session: session,
 			Agent:   info,
 		})
-		if err == nil {
-			onReconnect()
+		// An open connection can stay pinned to a retired manager. Stop
+		// repairing it and stagger fresh sessions across the affected agents.
+		switch status.Code(err) {
+		case codes.Unavailable, codes.DeadlineExceeded:
+			repairFailures++
+			if repairFailures >= managerRepairFailureLimit {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(rand.N(managerRedialJitter)):
+					return backoff.Permanent(status.Errorf(codes.Unavailable, "manager repair failed %d times: %v", repairFailures, err))
+				}
+			}
+		default:
+			repairFailures = 0
+			if err == nil {
+				onReconnect()
+			}
 		}
 		return err
 	}
