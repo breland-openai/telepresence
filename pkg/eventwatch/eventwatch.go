@@ -68,6 +68,12 @@ func ListWarnings(ctx context.Context, ki kubernetes.Interface, namespace, name 
 // The kubernetes.Interface is passed explicitly so the watcher works both in the
 // traffic-manager (in-cluster) and in the client (against the user's kubeconfig).
 func WatchWarnings(ctx context.Context, ki kubernetes.Interface, namespace, name string) (<-chan *events.Event, error) {
+	return WatchWarningsMatching(ctx, ki, namespace, name, nil)
+}
+
+// WatchWarningsMatching applies an optional ownership check to name matches
+// before logging or delivering them. The check must not block the watch.
+func WatchWarningsMatching(ctx context.Context, ki kubernetes.Interface, namespace, name string, accept func(*events.Event) bool) (<-chan *events.Event, error) {
 	// A timestamp with second granularity is needed here, because that's what the event creation time uses.
 	// Finer granularity will result in relevant events seemingly being created before this timestamp because
 	// they have the fraction of seconds trimmed off (which is odd, given that the type used is a MicroTime).
@@ -96,7 +102,7 @@ func WatchWarnings(ctx context.Context, ki kubernetes.Interface, namespace, name
 				if e, ok := eo.Object.(*events.Event); ok &&
 					!e.CreationTimestamp.Time.Before(start) &&
 					!strings.HasPrefix(e.Note, combinedNotePrefix) &&
-					regardingMatches(e, name, nd) {
+					regardingMatches(e, name, nd) && (accept == nil || accept(e)) {
 					clog.Infof(ctx, "%s %s %s", e.Type, e.Reason, e.Note)
 					select {
 					case <-ctx.Done():
