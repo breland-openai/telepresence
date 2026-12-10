@@ -38,6 +38,7 @@ const unauthenticatedMessage = "this traffic-manager requires an authenticated c
 // Kubernetes token for the traffic-manager audience. Canceled calls never reach
 // application handlers.
 type Interceptor struct {
+	exchange                *exchangeVerifier
 	auth                    *Authenticator
 	mode                    Mode
 	invalidTokenWarnings    *rate.Limiter
@@ -61,12 +62,17 @@ func (i *Interceptor) Unary() grpc.UnaryServerInterceptor {
 		if err := ctx.Err(); err != nil {
 			return nil, status.FromContextError(err).Err()
 		}
-		if skipAuth(info.FullMethod) || i.mode == ModeDisabled && !alwaysAuthenticate(info.FullMethod) {
+		if i.skip(ctx, info.FullMethod) {
 			return handler(ctx, req)
 		}
 		ctx, err := i.authenticate(ctx, info.FullMethod)
 		if err != nil {
 			return nil, err
+		}
+		if info.FullMethod == versionMethod && PrincipalFrom(ctx).Exchanged() {
+			if err := grpc.SetHeader(ctx, metadata.Pairs("tp-client-exchange", "tpd1")); err != nil {
+				return nil, err
+			}
 		}
 		return handler(ctx, req)
 	}
@@ -78,7 +84,7 @@ func (i *Interceptor) Stream() grpc.StreamServerInterceptor {
 		if err := ss.Context().Err(); err != nil {
 			return status.FromContextError(err).Err()
 		}
-		if skipAuth(info.FullMethod) || i.mode == ModeDisabled && !alwaysAuthenticate(info.FullMethod) {
+		if i.skip(ss.Context(), info.FullMethod) {
 			return handler(srv, ss)
 		}
 		ctx, err := i.authenticate(ss.Context(), info.FullMethod)
@@ -107,6 +113,12 @@ func alwaysAuthenticate(method string) bool {
 func (i *Interceptor) authenticate(ctx context.Context, method string) (context.Context, error) {
 	enforcing := i.mode == ModeEnforcing || alwaysAuthenticate(method)
 	token, present := bearerTokenFrom(ctx)
+	if strings.HasPrefix(token, exchangePrefix) {
+		if len(metadata.ValueFromIncomingContext(ctx, authorizationHeader)) != 1 {
+			return ctx, status.Error(codes.Unauthenticated, unauthenticatedMessage)
+		}
+		return i.authenticateExchange(ctx, method, token)
+	}
 	if token == "" {
 		if present {
 			clog.Debugf(ctx, "ignoring malformed authorization metadata for %s", method)
@@ -178,4 +190,12 @@ type authenticatedStream struct {
 
 func (s *authenticatedStream) Context() context.Context {
 	return s.ctx
+}
+
+func (i *Interceptor) skip(ctx context.Context, method string) bool {
+	if !skipAuth(method) && (i.mode != ModeDisabled || alwaysAuthenticate(method)) {
+		return false
+	}
+	token, _ := bearerTokenFrom(ctx)
+	return !strings.HasPrefix(token, exchangePrefix)
 }

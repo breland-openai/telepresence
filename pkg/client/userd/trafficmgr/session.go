@@ -1474,6 +1474,12 @@ func (s *session) getNetworkInfo(cr *rpc.ConnectRequest, rootd bool) (*rootdRpc.
 	kubeFlags := cr.KubeFlags
 	if rootd {
 		kubeFlags = k8s.RootKubeFlags(kubeFlags)
+		if s.Cluster != nil && s.ExchangeRequired() {
+			if kubeFlags == nil {
+				kubeFlags = make(map[string]string)
+			}
+			kubeFlags[k8s.ExchangeRequiredFlag] = "1"
+		}
 	}
 	jsonCfg, err := s.rootClientConfig(rootd)
 	if err != nil {

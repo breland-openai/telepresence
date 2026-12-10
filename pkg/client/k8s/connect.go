@@ -107,6 +107,9 @@ func (kc *Cluster) ConnectToManager(dialCtx context.Context, namespace string) (
 	defer cancel()
 
 	if cc := client.GetConfig(kc).Cluster(); cc.UsesExternalManager() {
+		if kc.ExchangeRequired() {
+			return nil, "", ver, errors.New("client exchange requires Kubernetes port forwarding")
+		}
 		// An external control endpoint is dialed directly: no known-name
 		// probe, no service discovery, no port-forward.
 		return kc.connectExternal(dialCtx, cc.ManagerAddress)
@@ -221,6 +224,13 @@ func (kc *Cluster) connectToPod(dialCtx context.Context, pap *portforward.PodAdd
 
 	var extra []grpc.DialOption
 	switch {
+	case kc.ExchangeRequired():
+		creds, err := startupExchange.credentials(kc.Kubeconfig, pap.Namespace)
+		if err != nil {
+			return connectResult{err: err}
+		}
+		hasX509Source = false
+		extra = append(extra, grpc.WithPerRPCCredentials(creds), grpc.WithChainUnaryInterceptor(requireExchange))
 	case hasBearerSource && hasX509Source:
 		clog.Debugf(kc, "manager calls will carry the kubeconfig's bearer credentials, falling back to x509 client-certificate credentials")
 		extra = append(extra, grpc.WithPerRPCCredentials(newManagerTokenCredentials(&managerAuthTokenSource{bearer: bearerSrc, x509: x509Src}, false)))
