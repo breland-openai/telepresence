@@ -52,9 +52,11 @@ func (s *sessionState) Mark(lastMarked time.Time) bool {
 	return oldMark < newMark && atomic.CompareAndSwapInt64(&s.timestamp, oldMark, newMark)
 }
 
-func (s *sessionState) adjustMark(diff time.Duration) {
+func (s *sessionState) adjustMark(beforeJump int64, diff time.Duration) {
 	mark := atomic.LoadInt64(&s.timestamp)
-	atomic.CompareAndSwapInt64(&s.timestamp, mark, mark+int64(diff))
+	if mark <= beforeJump {
+		atomic.CompareAndSwapInt64(&s.timestamp, mark, mark+int64(diff))
+	}
 }
 
 func newSessionState(ctx context.Context, id tunnel.SessionID, now time.Time) sessionState {

@@ -1,8 +1,10 @@
 package state
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -92,4 +94,56 @@ func TestPresence(t *testing.T) {
 	a.False(isPresent("d"))
 
 	a.NotNil(p.addClient(sb, &rpc.ClientInfo{Name: "duplicate-item-b"}, nil, now))
+}
+
+// A cluster test cannot control ticker delivery while an intercept finalizer blocks.
+func TestSessionGCSlowCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const ttl = 24 * time.Hour
+		ctx := managerutil.WithEnv(t.Context(), &managerutil.Env{ClientConnectionTTL: ttl})
+		st := newTestState(t, ctx)
+		start := time.Now()
+		add := func(name string, mark time.Time, finalizer InterceptFinalizer) tunnel.SessionID {
+			id := st.AddClient(&rpc.ClientInfo{Name: name}, nil, mark)
+			key := string(id) + ":web"
+			intercept := &Intercept{InterceptInfo: &rpc.InterceptInfo{
+				Id: key, ClientSession: &rpc.SessionInfo{SessionId: string(id)},
+				Spec: &rpc.InterceptSpec{Name: "web"}, Disposition: rpc.InterceptDispositionType_ACTIVE,
+			}}
+			if finalizer != nil {
+				intercept.addFinalizer(finalizer)
+			}
+			st.intercepts.Store(key, intercept)
+			return id
+		}
+		check := func(id tunnel.SessionID, present bool) {
+			t.Helper()
+			assert.Equal(t, present, st.GetClient(id) != nil, "client %s", id)
+			_, ok := st.GetIntercept(string(id) + ":web")
+			assert.Equal(t, present, ok, "intercept for %s", id)
+		}
+		block := make(chan struct{})
+		old := add("expired", start.Add(-ttl), func(context.Context, *rpc.InterceptInfo) error {
+			<-block
+			return nil
+		})
+		silent := add("silent", start.Add(20*time.Second-ttl), nil)
+		active := add("active", start.Add(20*time.Second-ttl), nil)
+		departed := add("departed", start, nil)
+		st.RemoveSession(ctx, departed)
+		check(departed, false)
+		synctest.Wait()
+		time.Sleep(40 * time.Second)
+		synctest.Wait()
+		check(old, false)
+		check(silent, true)
+		require.True(t, st.GetClient(active).Mark(time.Now()))
+		close(block)
+		synctest.Wait()
+		check(silent, false)
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		check(active, true)
+		assert.Equal(t, start.Add(40*time.Second).UnixNano(), st.GetClient(active).lastMarked().UnixNano())
+	})
 }
