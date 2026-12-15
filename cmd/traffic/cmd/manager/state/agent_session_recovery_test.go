@@ -2,6 +2,7 @@ package state
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/puzpuzpuz/xsync/v4"
@@ -51,6 +52,12 @@ func TestExpiredAgentSessionCanReconnect(t *testing.T) {
 	replacement := st.GetAgent(id)
 	require.NotNil(t, replacement)
 	require.NotSame(t, old, replacement)
+	// A registration that finishes after replacement must not renew either session.
+	oldMark, newMark := old.lastMarked(), replacement.lastMarked()
+	_, err = st.finishAgentRegistration(ctx, old, now.Add(time.Minute), time.Now())
+	require.Equal(t, codes.Aborted, status.Code(err))
+	require.Equal(t, oldMark, old.lastMarked())
+	require.Equal(t, newMark, replacement.lastMarked())
 	intercept, ok = st.intercepts.Load("intercept")
 	require.True(t, ok)
 	require.Equal(t, rpc.InterceptDispositionType_WAITING, intercept.Disposition)
@@ -188,4 +195,35 @@ func TestInactiveAgentCannotReconnectWithoutExistingSession(t *testing.T) {
 	_, err := st.RestoreAgent(ctx, tunnel.SessionID(AgentSessionIDPrefix+info.PodUid), info, nil, time.Now())
 	require.Equal(t, codes.Aborted, status.Code(err))
 	require.Zero(t, st.CountAgents())
+}
+
+func TestAgentRegistrationLease(t *testing.T) {
+	ctx, st := newServiceInterceptState(t)
+	synctest.Test(t, func(t *testing.T) {
+		info := testdata.GetTestAgents(t)["hello"]
+		id := AgentSessionID(info.PodUid)
+		// Registration waits for the previous session to finish retiring.
+		retiring := &agentRetirement{pending: 1, done: make(chan struct{})}
+		st.retiringAgents = map[tunnel.SessionID]*agentRetirement{id: retiring}
+		result := make(chan error, 1)
+		go func() {
+			_, err := st.AddAgent(ctx, info, nil, time.Now())
+			result <- err
+		}()
+		synctest.Wait()
+		time.Sleep(20 * time.Second)
+		st.finishAgentRetirement(id, retiring)
+		require.NoError(t, <-result)
+		agent := st.GetAgent(id)
+		require.NotNil(t, agent)
+		// The first heartbeat is due a minute after the response, not the request.
+		time.Sleep(time.Minute)
+		st.expireAgentSession(agent, time.Now().Add(-agentSessionTTL))
+		require.Same(t, agent, st.GetAgent(id))
+		_, err := st.RestoreAgent(ctx, id, info, nil, time.Now())
+		require.NoError(t, err)
+		time.Sleep(time.Minute)
+		st.expireAgentSession(agent, time.Now().Add(-agentSessionTTL))
+		require.Same(t, agent, st.GetAgent(id))
+	})
 }

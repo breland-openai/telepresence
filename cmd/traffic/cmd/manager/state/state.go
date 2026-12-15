@@ -915,23 +915,26 @@ func (s *State) AddAgent(ctx context.Context, agent *rpc.AgentInfo, principal *a
 }
 
 func (s *State) RestoreAgent(ctx context.Context, id tunnel.SessionID, agent *rpc.AgentInfo, principal *auth.Principal, now time.Time) (tunnel.SessionID, error) {
+	// Preserve the caller's clock while accounting for time spent waiting for
+	// retirement and reconciling intercepts before the agent can heartbeat.
+	start := time.Now()
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", status.FromContextError(err).Err()
 		}
-		if s.GetAgent(id) != nil {
-			return id, nil
+		if current := s.GetAgent(id); current != nil {
+			return s.finishAgentRegistration(ctx, current, now, start)
 		}
 		changes := s.prepareAgentInterceptChanges(ctx, agent, false)
-		session, retired, err := s.storeAgentSession(ctx, id, agent, principal, now)
+		session, created, retired, err := s.storeAgentSession(ctx, id, agent, principal, now)
 		if err != nil {
 			return "", err
 		}
 		if retired == nil {
-			if session != nil {
+			if created {
 				s.reconcileAgentIntercepts(session, false, changes)
 			}
-			return id, nil
+			return s.finishAgentRegistration(ctx, session, now, start)
 		}
 		select {
 		case <-ctx.Done():
@@ -941,26 +944,42 @@ func (s *State) RestoreAgent(ctx context.Context, id tunnel.SessionID, agent *rp
 	}
 }
 
+// finishAgentRegistration serializes renewal with the final expiry check.
+// A slow registration must not extend a replacement session's lease.
+func (s *State) finishAgentRegistration(ctx context.Context, session *AgentSession, now, start time.Time) (tunnel.SessionID, error) {
+	id := session.sessionID()
+	s.agentSessionMu.Lock()
+	defer s.agentSessionMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", status.FromContextError(err).Err()
+	}
+	if s.GetAgent(id) != session {
+		return "", status.Error(codes.Aborted, "agent session changed during registration")
+	}
+	session.Mark(now.Add(time.Since(start)))
+	return id, nil
+}
+
 func (s *State) storeAgentSession(
 	ctx context.Context, id tunnel.SessionID, agent *rpc.AgentInfo, principal *auth.Principal, now time.Time,
-) (*AgentSession, <-chan struct{}, error) {
+) (*AgentSession, bool, <-chan struct{}, error) {
 	s.agentSessionMu.Lock()
 	defer s.agentSessionMu.Unlock()
 
 	if err := ctx.Err(); err != nil {
-		return nil, nil, status.FromContextError(err).Err()
+		return nil, false, nil, status.FromContextError(err).Err()
 	}
 	if _, isClient := s.clients.Load(id); isClient {
-		return nil, nil, status.Errorf(codes.InvalidArgument, "session id %q is a client session", id)
+		return nil, false, nil, status.Errorf(codes.InvalidArgument, "session id %q is a client session", id)
 	}
 	if mutator.GetMap(s.backgroundCtx).RefuseAgent(types.UID(agent.PodUid)) {
-		return nil, nil, status.Error(codes.Aborted, "inactivated pod")
+		return nil, false, nil, status.Error(codes.Aborted, "inactivated pod")
 	}
-	if _, ok := s.agents.Load(id); ok {
-		return nil, nil, nil
+	if current, ok := s.agents.Load(id); ok {
+		return current, false, nil, nil
 	}
 	if retiring := s.retiringAgents[id]; retiring != nil {
-		return nil, retiring.done, nil
+		return nil, false, retiring.done, nil
 	}
 	session := newAgentSessionState(s.backgroundCtx, id, agent, now)
 	if principal != nil {
@@ -968,7 +987,7 @@ func (s *State) storeAgentSession(
 	}
 	s.agents.Store(id, session)
 	s.agentSessionGeneration.Add(1)
-	return session, nil, nil
+	return session, true, nil, nil
 }
 
 func (s *State) GetAgent(id tunnel.SessionID) *AgentSession {
