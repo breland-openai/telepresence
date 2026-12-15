@@ -67,6 +67,28 @@ func TestExpiredAgentSessionCanReconnect(t *testing.T) {
 	}
 }
 
+// A test cluster cannot advance only the manager's wall clock.
+func TestSessionGCForwardJump(t *testing.T) {
+	ctx, st := newServiceInterceptState(t)
+	const elapsed = 20 * time.Second
+	const jump = time.Hour
+	start := time.Now()
+	now := start.Add(elapsed + jump)
+	old := st.AddClient(&rpc.ClientInfo{Name: "before"}, nil, start)
+	fresh := st.AddClient(&rpc.ClientInfo{Name: "after"}, nil, start)
+	require.True(t, st.GetClient(fresh).Mark(now))
+	agent, err := st.AddAgent(ctx, testdata.GetTestAgents(t)["hello"], nil, start)
+	require.NoError(t, err)
+
+	registered := st.GetAgent(agent).lastMarked()
+	st.gcSessions(now, start, elapsed, time.Minute)
+	require.NotNil(t, st.GetClient(old))
+	require.Equal(t, start.Add(jump).UnixNano(), st.GetClient(old).lastMarked().UnixNano())
+	require.Equal(t, now.UnixNano(), st.GetClient(fresh).lastMarked().UnixNano())
+	require.NotNil(t, st.GetAgent(agent))
+	require.Equal(t, registered.Add(jump).UnixNano(), st.GetAgent(agent).lastMarked().UnixNano())
+}
+
 func TestAgentSessionExpiryRechecksHeartbeat(t *testing.T) {
 	ctx, st := newServiceInterceptState(t)
 	now := time.Now()
@@ -188,25 +210,4 @@ func TestInactiveAgentCannotReconnectWithoutExistingSession(t *testing.T) {
 	_, err := st.RestoreAgent(ctx, tunnel.SessionID(AgentSessionIDPrefix+info.PodUid), info, nil, time.Now())
 	require.Equal(t, codes.Aborted, status.Code(err))
 	require.Zero(t, st.CountAgents())
-}
-
-// A test cluster cannot advance only the manager's wall clock.
-func TestSessionGCForwardJump(t *testing.T) {
-	ctx, st := newServiceInterceptState(t)
-	const elapsed = 20 * time.Second
-	const jump = time.Hour
-	start := time.Now()
-	now := start.Add(elapsed + jump)
-	old := st.AddClient(&rpc.ClientInfo{Name: "before"}, nil, start)
-	fresh := st.AddClient(&rpc.ClientInfo{Name: "after"}, nil, start)
-	require.True(t, st.GetClient(fresh).Mark(now))
-	agent, err := st.AddAgent(ctx, testdata.GetTestAgents(t)["hello"], nil, start)
-	require.NoError(t, err)
-
-	st.gcSessions(now, start, elapsed, time.Minute)
-	require.NotNil(t, st.GetClient(old))
-	require.Equal(t, start.Add(jump).UnixNano(), st.GetClient(old).lastMarked().UnixNano())
-	require.Equal(t, now.UnixNano(), st.GetClient(fresh).lastMarked().UnixNano())
-	require.NotNil(t, st.GetAgent(agent))
-	require.Equal(t, start.Add(jump).UnixNano(), st.GetAgent(agent).lastMarked().UnixNano())
 }
