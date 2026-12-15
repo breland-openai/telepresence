@@ -178,41 +178,48 @@ func NewState(ctx context.Context, g log.Group, adminCommandCh <-chan tmconfig.A
 	return s
 }
 
-const agentSessionTTL = 70 * time.Second
+const (
+	agentSessionTTL   = 70 * time.Second
+	sessionGCInterval = 5 * time.Second
+)
 
 func (s *State) runSessionGCLoop(ctx context.Context) error {
-	// Loop calling Expire
-	const tickInterval = 5 * time.Second
-	ticker := time.NewTicker(tickInterval)
+	ticker := time.NewTicker(sessionGCInterval)
 	defer ticker.Stop()
 
-	lastTick := time.Now().UnixNano()
+	lastTick := time.Now()
 	clientTTL := managerutil.GetEnv(ctx).ClientConnectionTTL
 	for {
 		select {
-		case now := <-ticker.C:
-			// We cannot use time.Sub() because it uses the monotonic clock. We need the wall clock difference.
-			diff := time.Duration(now.UnixNano() - lastTick - int64(tickInterval)) // Should normally be close to zero.
-			lastTick = now.UnixNano()
-			if diff > tickInterval {
-				// It's been more than tickInterval*2 since the last tick, so the computer must have been sleeping. Let's adjust
-				// all marks with the delay.
-				clog.Debugf(ctx, "Computer slept %s, adjusting session marks", diff)
-				s.clients.Range(func(id tunnel.SessionID, cs *ClientSession) bool {
-					cs.adjustMark(diff)
-					return true
-				})
-				s.agents.Range(func(id tunnel.SessionID, as *AgentSession) bool {
-					as.adjustMark(diff)
-					return true
-				})
-			}
-			s.expireSessions(now.Add(-clientTTL), now.Add(-agentSessionTTL))
+		case <-ticker.C:
+			// A queued tick may predate the end of the previous sweep.
+			now := time.Now()
+			s.gcSessions(now, lastTick, now.Sub(lastTick), clientTTL)
+			lastTick = now
 
 		case <-ctx.Done():
 			return nil
 		}
 	}
+}
+
+func (s *State) gcSessions(now, lastTick time.Time, elapsed, clientTTL time.Duration) {
+	// Only the part of the wall-clock interval missing from the monotonic clock
+	// represents a forward clock adjustment or time spent suspended.
+	diff := now.Round(0).Sub(lastTick.Round(0)) - elapsed
+	if diff > sessionGCInterval {
+		clog.Debugf(s.backgroundCtx, "Wall clock advanced by an extra %s, adjusting session marks", diff)
+		beforeJump := now.Add(-diff).UnixNano()
+		s.clients.Range(func(_ tunnel.SessionID, cs *ClientSession) bool {
+			cs.adjustMark(beforeJump, diff)
+			return true
+		})
+		s.agents.Range(func(_ tunnel.SessionID, as *AgentSession) bool {
+			as.adjustMark(beforeJump, diff)
+			return true
+		})
+	}
+	s.expireSessions(now.Add(-clientTTL), now.Add(-agentSessionTTL))
 }
 
 func (s *State) pruneSessionGCLoop(ctx context.Context) error {
