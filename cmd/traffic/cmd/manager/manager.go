@@ -40,6 +40,7 @@ import (
 	"github.com/telepresenceio/telepresence/v2/pkg/k8sapi"
 	"github.com/telepresenceio/telepresence/v2/pkg/log"
 	"github.com/telepresenceio/telepresence/v2/pkg/sigctx"
+	"github.com/telepresenceio/telepresence/v2/pkg/tunnel"
 	"github.com/telepresenceio/telepresence/v2/pkg/usg"
 	"github.com/telepresenceio/telepresence/v2/pkg/version"
 )
@@ -447,6 +448,30 @@ func serverOptions(env *managerutil.Env, extra ...grpc.ServerOption) []grpc.Serv
 // this must stay below that.
 const mainKeepaliveMinTime = 5 * time.Second
 
+func internalAuthInterceptors(a *auth.Authenticator, mode auth.Mode) *server.Interceptors {
+	regular := auth.NewInterceptor(a, mode)
+	unary := regular.Unary()
+	// After token rotation, a transient rejection on one RPC must not
+	// block the next heartbeat or intercept review. Each gets its own
+	// short-lived rejection cache. The handlers still verify ownership.
+	heartbeat := auth.NewInterceptor(a.ForAgentRPC(), mode).Unary()
+	review := auth.NewInterceptor(a.ForAgentRPC(), mode).Unary()
+	return &server.Interceptors{
+		Unary: func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			switch r := req.(type) {
+			case *rpc.RemainRequest:
+				if state.IsAgentSessionID(tunnel.SessionID(r.GetSession().GetSessionId())) {
+					return heartbeat(ctx, req, info, handler)
+				}
+			case *rpc.ReviewInterceptRequest:
+				return review(ctx, req, info, handler)
+			}
+			return unary(ctx, req, info, handler)
+		},
+		Stream: regular.Stream(),
+	}
+}
+
 func (s *service) serveHTTP(ctx context.Context) error {
 	env := managerutil.GetEnv(ctx)
 	host := env.ServerHost
@@ -462,8 +487,7 @@ func (s *service) serveHTTP(ctx context.Context) error {
 			Time:    env.ClientConnectionTTL,
 			Timeout: 20 * time.Second,
 		}))...)
-	ai := auth.NewInterceptor(s.authenticator, env.AuthenticationMode)
-	svc := server.NewWithAuth(ctx, &server.Interceptors{Unary: ai.Unary(), Stream: ai.Stream()}, opts...)
+	svc := server.NewWithAuth(ctx, internalAuthInterceptors(s.authenticator, env.AuthenticationMode), opts...)
 	s.RegisterServers(svc)
 	clog.Debugf(ctx, "Serving client connections on %s using idle TTL %s", l.Addr(), env.ClientConnectionTTL)
 	return server.Serve(ctx, svc, l)

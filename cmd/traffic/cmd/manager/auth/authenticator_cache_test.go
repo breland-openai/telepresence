@@ -201,3 +201,57 @@ func TestAuthenticateFallbackTransportFailureDoesNotAuthenticate(t *testing.T) {
 	assert.False(t, errors.Is(err, ErrInvalidToken))
 	assert.Equal(t, int32(2), calls.Load())
 }
+
+// A negative TokenReview can carry a status error even for an invalid
+// bearer token. Retry the same credential after the configured interval.
+func TestRejectedTokenLifetimeByListener(t *testing.T) {
+	for _, tc := range []struct {
+		name                            string
+		external, managerOnly, agentRPC bool
+		ttl                             time.Duration
+	}{
+		{name: "internal", ttl: time.Minute},
+		{name: "agent RPC", agentRPC: true, ttl: 10 * time.Second},
+		{name: "external", external: true, ttl: 10 * time.Second},
+		{name: "manager only", managerOnly: true, ttl: 10 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var recovered atomic.Bool
+				ci := fake.NewClientset()
+				k8sapi.InstallFakeTokenReviews(ci, func(token string, _ []string) *authnv1.TokenReviewStatus {
+					if token == "same" && !recovered.Load() {
+						return &authnv1.TokenReviewStatus{Error: "invalid bearer token"}
+					}
+					s := cacheTestStatus()
+					s.Audiences = []string{agentconfig.ManagerTokenAudience}
+					return s
+				})
+				option := WithInternalReviewAdmission(DefaultInternalReviewLimits())
+				if tc.external {
+					option = WithReviewAdmission()
+				}
+				a := NewAuthenticator(ci, option)
+				if tc.agentRPC {
+					a = a.ForAgentRPC()
+				}
+				check := a.Authenticate
+				if tc.managerOnly {
+					check = a.AuthenticateManagerKubernetes
+				}
+				ctx := context.Background()
+				_, err := check(ctx, "same")
+				require.ErrorIs(t, err, ErrInvalidToken)
+				recovered.Store(true)
+				_, err = check(ctx, "fresh")
+				require.NoError(t, err)
+				time.Sleep(tc.ttl - time.Second)
+				_, err = check(ctx, "same")
+				require.ErrorIs(t, err, ErrInvalidToken)
+				time.Sleep(2 * time.Second)
+				_, err = check(ctx, "same")
+				require.NoError(t, err)
+			})
+		})
+	}
+}

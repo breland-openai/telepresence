@@ -36,6 +36,10 @@ const (
 	successCacheTTL = 2 * time.Minute
 	failureCacheTTL = 10 * time.Second
 
+	// A rejected client token can cost two TokenReviews on every retry.
+	// Bound the delay after a transient status error to one minute.
+	internalFailureCacheTTL = time.Minute
+
 	// knownTokenTTL is how long an accepted token stays in the known set
 	// after its last successful review.
 	knownTokenTTL      = 5 * successCacheTTL
@@ -107,6 +111,7 @@ func WithInternalReviewAdmission(limits InternalReviewLimits) Option {
 		t := a.reviewer
 		t.limiter = rate.NewLimiter(rate.Limit(limits.QPS), limits.Burst)
 		t.sem = make(chan struct{}, limits.MaxConcurrent)
+		a.token = cache.New(t, false, successCacheTTL, internalFailureCacheTTL)
 		t.waiters = make(chan struct{}, limits.MaxWaiting)
 		t.maxWait = limits.MaxWait
 		t.knownLimiter = rate.NewLimiter(rate.Limit(limits.QPS), limits.Burst)
@@ -120,7 +125,6 @@ func WithInternalReviewAdmission(limits InternalReviewLimits) Option {
 func NewAuthenticator(ci kubernetes.Interface, opts ...Option) *Authenticator {
 	reviewer := &tokenReviewer{client: ci}
 	a := &Authenticator{
-		token:         cache.New(reviewer, false, successCacheTTL, failureCacheTTL),
 		managerToken:  cache.New(authenticator.TokenFunc(reviewer.authenticateManager), false, successCacheTTL, failureCacheTTL),
 		reviewer:      reviewer,
 		metrics:       unregisteredMetrics(),
@@ -129,11 +133,22 @@ func NewAuthenticator(ci kubernetes.Interface, opts ...Option) *Authenticator {
 	for _, opt := range opts {
 		opt(a)
 	}
+	if a.token == nil {
+		a.token = cache.New(reviewer, false, successCacheTTL, failureCacheTTL)
+	}
 	// The reviewer only needs metrics wired once opts (which may set a.metrics) have
 	// all run.
 	reviewer.metrics = a.metrics
 	reviewer.reviewMetrics = a.reviewMetrics
 	return a
+}
+
+// ForAgentRPC returns a separate token cache with a ten-second rejection
+// lifetime. Each call shares the listener's reviewer, limits, and metrics.
+func (a *Authenticator) ForAgentRPC() *Authenticator {
+	agent := *a
+	agent.token = cache.New(a.reviewer, false, successCacheTTL, failureCacheTTL)
+	return &agent
 }
 
 // Authenticate validates a bearer token and returns the caller's Principal. A token
