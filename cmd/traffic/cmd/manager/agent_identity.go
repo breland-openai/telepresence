@@ -30,7 +30,7 @@ const serviceAccountUserPrefix = "system:serviceaccount:"
 // requireAgentAudience rejects, in enforcing mode, a caller whose token did
 // not pass review with the traffic-manager audience.
 func (s *service) requireAgentAudience(ctx context.Context) error {
-	if s.authMode != auth.ModeEnforcing {
+	if s.authMode != auth.ModeEnforcing && !auth.PrincipalFrom(ctx).Exchanged() {
 		return nil
 	}
 	if p := auth.PrincipalFrom(ctx); p == nil || !p.ManagerAudience {

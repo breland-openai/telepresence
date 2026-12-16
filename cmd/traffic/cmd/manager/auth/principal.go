@@ -4,9 +4,10 @@ import "context"
 
 // Principal is the authenticated Kubernetes identity of a gRPC caller.
 type Principal struct {
-	Username string
-	UID      string
-	Groups   []string
+	exchanged bool
+	Username  string
+	UID       string
+	Groups    []string
 	// Extra carries additional authenticator-supplied claims (e.g. the x509
 	// authenticator's credential-id) to be forwarded into SubjectAccessReviews.
 	Extra map[string][]string
@@ -75,3 +76,7 @@ func SessionCredentialFrom(ctx context.Context) (sessionID string, ok bool) {
 	sessionID, ok = ctx.Value(sessionCredentialKey{}).(string)
 	return sessionID, ok
 }
+
+// Exchanged reports whether this principal represents a client-only credential.
+// Its authorization checks must be enforced even on a permissive listener.
+func (p *Principal) Exchanged() bool { return p != nil && p.exchanged }

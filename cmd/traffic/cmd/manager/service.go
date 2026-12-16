@@ -386,7 +386,7 @@ func (s *service) ReconnectClient(ctx context.Context, info *rpc.ReconnectClient
 	// State was lost (a restart) and the client is restoring it; reauthorize
 	// so a revoked grant isn't handed back for free.
 	if err := s.authorizeConnect(ctx); err != nil {
-		if s.authMode == auth.ModeEnforcing {
+		if s.authMode == auth.ModeEnforcing || auth.PrincipalFrom(ctx).Exchanged() {
 			return nil, err
 		}
 		clog.Warnf(ctx, "reconnect: %v (not enforced)", err)
@@ -1816,7 +1816,7 @@ func (s *service) authorizedAs(ctx context.Context, p *auth.Principal, operation
 	} else {
 		err = review(p)
 	}
-	if err == nil || s.authMode == auth.ModeEnforcing {
+	if err == nil || s.authMode == auth.ModeEnforcing || p.Exchanged() || auth.PrincipalFrom(ctx).Exchanged() {
 		return err
 	}
 	clog.Warnf(ctx, "%s: %v (not enforced)", operation, err)
@@ -2605,7 +2605,7 @@ func (s *service) SetLogLevel(ctx context.Context, request *rpc.LogLevelRequest)
 		if auth.PrincipalFrom(ctx) == nil && s.authMode == auth.ModeEnforcing {
 			return nil, errors.Errorf(codes.Unauthenticated, "setting the log level requires an authenticated caller")
 		}
-	} else if s.authMode == auth.ModeEnforcing {
+	} else if s.authMode == auth.ModeEnforcing || auth.PrincipalFrom(ctx).Exchanged() {
 		return nil, errors.Errorf(codes.Unauthenticated, "setting the log level requires a client session")
 	} else {
 		clog.Debugf(ctx, "unauthenticated log level request allowed; manager is not in enforcing mode")

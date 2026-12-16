@@ -383,7 +383,13 @@ func createSession(
 ) (s *session, err error) {
 	clog.Info(sessionCtx, "-- Starting new session")
 	cleanupDNSRouting(sessionCtx)
-	if err = k8s.CheckRootRequest(mi.KubeFlags, mi.KubeconfigData); err != nil {
+	flags := mi.KubeFlags
+	_, requireExchange := flags[k8s.ExchangeRequiredFlag]
+	if requireExchange {
+		flags = maps.Copy(flags)
+		delete(flags, k8s.ExchangeRequiredFlag)
+	}
+	if err = k8s.CheckRootRequest(flags, mi.KubeconfigData); err != nil {
 		return nil, err
 	}
 	var credentials *credentialBroker
@@ -392,9 +398,12 @@ func createSession(
 		credentials = newCredentialBroker(mi.ExecCredential)
 		fetch = credentials.fetch
 	}
-	kc, err := k8s.NewRootKubeconfig(sessionCtx, mi.KubeFlags, mi.ManagerNamespace, mi.KubeconfigData, fetch)
+	kc, err := k8s.NewRootKubeconfig(sessionCtx, flags, mi.ManagerNamespace, mi.KubeconfigData, fetch)
 	if err != nil {
 		return nil, err
+	}
+	if requireExchange && !kc.ExchangeRequired() {
+		return nil, fmt.Errorf("root daemon is missing required client exchange configuration")
 	}
 	cl, err := k8s.NewCluster(kc, mi.MappedNamespaces)
 	if err != nil {

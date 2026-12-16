@@ -449,6 +449,10 @@ const mainKeepaliveMinTime = 5 * time.Second
 
 func (s *service) serveHTTP(ctx context.Context) error {
 	env := managerutil.GetEnv(ctx)
+	ai := auth.NewInterceptor(s.authenticator, env.AuthenticationMode)
+	if err := ai.ConfigureClientExchange(); err != nil {
+		return err
+	}
 	host := env.ServerHost
 	port := env.ServerPort
 	l, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
@@ -462,7 +466,6 @@ func (s *service) serveHTTP(ctx context.Context) error {
 			Time:    env.ClientConnectionTTL,
 			Timeout: 20 * time.Second,
 		}))...)
-	ai := auth.NewInterceptor(s.authenticator, env.AuthenticationMode)
 	svc := server.NewWithAuth(ctx, &server.Interceptors{Unary: ai.Unary(), Stream: ai.Stream()}, opts...)
 	s.RegisterServers(svc)
 	clog.Debugf(ctx, "Serving client connections on %s using idle TTL %s", l.Addr(), env.ClientConnectionTTL)

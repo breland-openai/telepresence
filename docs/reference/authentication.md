@@ -596,3 +596,67 @@ to keep authentication and authorization working:
   resources: ["subjectaccessreviews"]
   verbs: ["create"]
 ```
+
+## Client token exchange (experimental)
+
+Disabled by default. This option is for a Kubernetes proxy that authenticates
+a client but whose access tokens cannot be reviewed by Kubernetes. It does
+not replace Kubernetes credentials or change agent authentication.
+
+### Trust boundary
+
+Configure the internal manager first. The issuer is trusted to assert client
+identities and groups for the configured audience, so use dedicated issuer
+keys and a distinct audience per cluster. Set these manager environment
+variables and restart:
+
+- `TELEPRESENCE_TOKEN_EXCHANGE_ISSUER`: exact issuer
+- `TELEPRESENCE_TOKEN_EXCHANGE_AUDIENCE`: exact audience
+- `TELEPRESENCE_TOKEN_EXCHANGE_KEYS`: JSON object mapping each key ID to
+  a padded standard-base64 raw Ed25519 public key (32 bytes before encoding)
+
+During rotation, install both public keys before switching the signer. Wait
+for old credentials to expire before removing the previous public key.
+Never provision the signing key on the manager or client. This is offline
+verification at RPC admission: removing a key does not terminate existing
+streams. Use enforcing mode for a cluster-wide authentication guarantee.
+Permissive mode still permits legacy anonymous callers, but exchanged
+credentials must verify and pass authorization.
+
+On Linux, put the following in `/etc/telepresence/token-exchange.json` and
+restart both daemons. The file and its parent directories must be root-owned,
+not symlinks, and not writable by group or others. This file overrides
+environment settings.
+
+```json
+{"url":"https://proxy.example/clusters/test/telepresence/token","namespace":"ambassador"}
+```
+
+Alternatively, set these variables on **both daemon processes at startup**, then restart
+them. Do not rely on environment inheritance through privilege escalation.
+
+- `TELEPRESENCE_TOKEN_EXCHANGE_URL=https://proxy.example/clusters/test/telepresence/token`
+- `TELEPRESENCE_TOKEN_EXCHANGE_NAMESPACE=ambassador`
+
+The endpoint must match the Kubernetes server URL plus
+`/telepresence/token`. Other servers use normal authentication. The selected
+server requires a port-forwarded manager in the specified namespace. The
+proxy must have a certificate trusted by the system. The client will not
+follow redirects or retry with the original credential against the manager.
+A failed manager handshake is not permission to fall back to anonymous.
+
+### Proxy contract
+
+An empty HTTPS POST with the original bearer credential returns HTTP 200
+with JSON fields `token` and `expires_at` (Unix seconds). Return a fresh
+credential with more than 15 seconds remaining. Do not cache the HTTP response.
+The proxy must derive identity from verified credentials, not caller input.
+
+The token is `tpd1.` followed by a compact Ed25519-signed JWT. The prefix
+is not part of the JWT signing input. The header fields are `alg=EdDSA`,
+`typ=JWT` and `kid`. The payload fields are `iss`, a single string `aud`,
+`sub` of the form `aad:sp:<tenant-uuid>:<principal-uuid>`, `uid` (principal
+UUID), `groups` (filtered string array), and integer Unix seconds `iat` and
+`exp`. Use canonical lowercase UUIDs. The only permitted reserved group is
+`system:authenticated`. Maximum lifetime: 300 seconds. Maximum token size:
+128 KiB. Keep the client, issuer and manager clocks synchronized.
