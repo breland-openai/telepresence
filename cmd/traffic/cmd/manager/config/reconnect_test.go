@@ -59,6 +59,7 @@ func TestConfigWatchRecovery(t *testing.T) {
 		return ""
 	}
 	initial := next()
+	active := time.Now()
 	first.Stop()
 	next()
 	pending := tmconfig.AdminCommandList{{Name: tmconfig.RemoveIntercept, Args: []string{"session:item"}, Timestamp: time.Now().UnixNano()}}
@@ -73,7 +74,8 @@ func TestConfigWatchRecovery(t *testing.T) {
 	select {
 	case got := <-w.AdminCommandChannel():
 		require.Len(t, got, 1)
-		require.False(t, got[0].ReconcileBefore.IsZero())
+		require.False(t, got[0].ReconcileBefore.Before(active))
+		require.False(t, got[0].ReconcileBefore.After(time.Unix(0, pending[0].Timestamp)))
 		pending[0].ReconcileBefore = got[0].ReconcileBefore
 		require.Equal(t, pending, got)
 	case <-time.After(time.Second):

@@ -84,7 +84,7 @@ func (c *config) Run(ctx context.Context) error {
 	initial := wait.Backoff{Duration: 250 * time.Millisecond, Factor: 2, Jitter: 0.2, Steps: 8, Cap: 15 * time.Second}
 	delay := initial
 	// No intercept can safely be attributed to commands from a previous manager.
-	previousRead := time.Unix(0, 0)
+	reconcileBefore := time.Unix(0, 0)
 	for ctx.Err() == nil {
 		started := time.Now()
 		cm, err := maps.Get(ctx, tmconfig.CfgConfigMapName, meta.GetOptions{})
@@ -93,9 +93,11 @@ func (c *config) Run(ctx context.Context) error {
 			var w watch.Interface
 			w, err = maps.Watch(ctx, meta.SingleObject(cm.ObjectMeta))
 			if err == nil {
-				c.refreshFile(ctx, cm.Data, previousRead)
-				previousRead = started
+				c.refreshFile(ctx, cm.Data, reconcileBefore)
 				c.configMapEventHandler(ctx, w.ResultChan())
+				// Include targets created while this watch was healthy. Keep
+				// this boundary fixed across failed reconnect attempts.
+				reconcileBefore = time.Now()
 				w.Stop()
 				if time.Since(started) >= initial.Cap {
 					delay = initial
