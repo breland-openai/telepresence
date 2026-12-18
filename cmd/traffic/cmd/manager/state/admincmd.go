@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/telepresenceio/clog"
+	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/telepresenceio/telepresence/v2/cmd/traffic/cmd/manager/managerutil"
 	"github.com/telepresenceio/telepresence/v2/pkg/tmconfig"
 )
@@ -17,9 +17,25 @@ func (s *State) runAdminCommand(c tmconfig.AdminCommand) error {
 		if len(c.Args) != 1 {
 			return fmt.Errorf("%s requires exactly one argument", c.Name)
 		}
-		interceptID := c.Args[0]
-		clog.Debugf(s.backgroundCtx, "Removing intercept with ID %q", interceptID)
-		s.RemoveIntercept(interceptID)
+		// An ID can be reused. Check and delete in the same critical section;
+		// never let delayed delivery remove a replacement or a changed spec.
+		id := c.Args[0]
+		var removed *Intercept
+		s.intercepts.Compute(id, func(cur *Intercept, loaded bool) (*Intercept, xsync.ComputeOp) {
+			if !loaded || cur.GetModifiedAt() == nil || !cur.ModifiedAt.IsValid() ||
+				cur.GetClientSession().GetSessionId() == "" || cur.GetClientSession().GetSessionId()+":"+cur.GetSpec().GetName() != id {
+				return cur, xsync.CancelOp
+			}
+			modified := cur.ModifiedAt.AsTime()
+			if modified.UnixNano() >= c.Timestamp || (!c.ReconcileBefore.IsZero() && !modified.Before(c.ReconcileBefore)) {
+				return cur, xsync.CancelOp
+			}
+			removed = cur
+			return nil, xsync.DeleteOp
+		})
+		if removed != nil {
+			removed.terminate(s.backgroundCtx)
+		}
 		return nil
 	default:
 		return fmt.Errorf("unknown admin command %q", c.Name)
@@ -33,20 +49,24 @@ func (s *State) RunAdminCommands(l tmconfig.AdminCommandList) error {
 	if !atomic.CompareAndSwapInt64(&s.lastAdminRun, lri, now) {
 		return nil
 	}
-	mostRecent := int64(0)
+	processed := make(tmconfig.AdminCommandList, 0, len(l))
 	var errs error
 	for _, cmd := range l {
-		if cmd.Timestamp > mostRecent {
-			mostRecent = cmd.Timestamp
+		if cmd.Timestamp > now || cmd.Timestamp <= 0 {
+			continue
 		}
 		if cmd.Timestamp > lri {
-			errs = errors.Join(errs, s.runAdminCommand(cmd))
+			if err := s.runAdminCommand(cmd); err != nil {
+				errs = errors.Join(errs, err)
+				continue
+			}
+		}
+		if cmd.Name == tmconfig.RemoveIntercept && len(cmd.Args) == 1 {
+			processed = append(processed, cmd)
 		}
 	}
-	if mostRecent > 0 {
-		// Delete all commands that are older than, or have the same age as, the most recent command found here.
-		// This operation reloads the configmap and may retain more recent entries.
-		errs = errors.Join(errs, tmconfig.ClearCommands(s.backgroundCtx, managerutil.GetEnv(s.backgroundCtx).ManagerNamespace, mostRecent))
+	if len(processed) > 0 {
+		errs = errors.Join(errs, tmconfig.ClearProcessedCommands(s.backgroundCtx, managerutil.GetEnv(s.backgroundCtx).ManagerNamespace, processed))
 	}
 	return errs
 }

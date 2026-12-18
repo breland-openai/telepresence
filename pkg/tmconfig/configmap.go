@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	core "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 
@@ -62,7 +63,35 @@ func AddCommand(ctx context.Context, namespace string, command AdminCommand) err
 
 // ClearCommands removes all commands older than, or equal to, the given time.
 func ClearCommands(ctx context.Context, namespace string, olderThan int64) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	return clearMatching(ctx, namespace, func(command AdminCommand) bool { return command.Timestamp <= olderThan })
+}
+
+// ClearProcessedCommands acknowledges only the removals in a delivered snapshot.
+// Concurrent appends may have equal or older timestamps due to client clock skew.
+func ClearProcessedCommands(ctx context.Context, namespace string, processed AdminCommandList) error {
+	type key struct {
+		id        string
+		timestamp int64
+	}
+	seen := make(map[key]struct{}, len(processed))
+	for _, cmd := range processed {
+		if cmd.Name == RemoveIntercept && len(cmd.Args) == 1 {
+			seen[key{cmd.Args[0], cmd.Timestamp}] = struct{}{}
+		}
+	}
+	return clearMatching(ctx, namespace, func(cmd AdminCommand) bool {
+		if cmd.Name != RemoveIntercept || len(cmd.Args) != 1 {
+			return false
+		}
+		_, ok := seen[key{cmd.Args[0], cmd.Timestamp}]
+		return ok
+	})
+}
+
+func clearMatching(ctx context.Context, namespace string, match func(AdminCommand) bool) error {
+	return retry.OnError(retry.DefaultBackoff, func(err error) bool {
+		return apierrors.IsConflict(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err)
+	}, func() error {
 		cm, err := ReadConfig(ctx, namespace)
 		if err != nil {
 			return err
@@ -77,7 +106,7 @@ func ClearCommands(ctx context.Context, namespace string, olderThan int64) error
 			return err
 		}
 		szBefore := len(commands)
-		commands = slices.DeleteFunc(commands, func(command AdminCommand) bool { return command.Timestamp <= olderThan })
+		commands = slices.DeleteFunc(commands, match)
 		if len(commands) == szBefore {
 			return nil
 		}

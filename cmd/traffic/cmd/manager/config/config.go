@@ -4,13 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"sort"
 	"sync"
+	"time"
 
 	core "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/yaml"
 
@@ -78,16 +80,42 @@ func (c *config) Run(ctx context.Context) error {
 	defer clog.Infof(ctx, "Ended watcher for ConfigMap %s", tmconfig.CfgConfigMapName)
 	defer close(c.selectorChannel)
 
-	// The WatchConfig will perform an http GET call to the kubernetes API server, and that connection will not remain open forever,
-	// so when it closes, the watch must start over. This goes on until the context is cancelled.
-	api := k8sapi.GetK8sInterface(ctx).CoreV1()
+	maps := k8sapi.GetK8sInterface(ctx).CoreV1().ConfigMaps(c.namespace)
+	initial := wait.Backoff{Duration: 250 * time.Millisecond, Factor: 2, Jitter: 0.2, Steps: 8, Cap: 15 * time.Second}
+	delay := initial
+	// No intercept can safely be attributed to commands from a previous manager.
+	previousRead := time.Unix(0, 0)
 	for ctx.Err() == nil {
-		w, err := api.ConfigMaps(c.namespace).Watch(ctx, meta.SingleObject(meta.ObjectMeta{Name: tmconfig.CfgConfigMapName}))
-		if err != nil {
-			return fmt.Errorf("unable to create configmap watcher for %s.%s: %v", tmconfig.CfgConfigMapName, c.namespace, err)
+		started := time.Now()
+		cm, err := maps.Get(ctx, tmconfig.CfgConfigMapName, meta.GetOptions{})
+		if err == nil {
+			// Start at the GET version so changes during setup are also delivered.
+			var w watch.Interface
+			w, err = maps.Watch(ctx, meta.SingleObject(cm.ObjectMeta))
+			if err == nil {
+				c.refreshFile(ctx, cm.Data, previousRead)
+				previousRead = started
+				c.configMapEventHandler(ctx, w.ResultChan())
+				w.Stop()
+				if time.Since(started) >= initial.Cap {
+					delay = initial
+				}
+			}
 		}
-		if !c.configMapEventHandler(ctx, w.ResultChan()) {
+		if ctx.Err() != nil {
 			return nil
+		}
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) || apierrors.IsBadRequest(err) {
+			return err
+		}
+		d := delay.Step()
+		if err != nil {
+			clog.Warnf(ctx, "ConfigMap watch setup failed, retrying in %v: %v", d, err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(d):
 		}
 	}
 	return nil
@@ -99,7 +127,7 @@ func (c *config) ForceEvent(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c.refreshFile(ctx, w.Data)
+	c.refreshFile(ctx, w.Data, time.Time{})
 	return nil
 }
 
@@ -114,25 +142,27 @@ func (c *config) AdminCommandChannel() <-chan tmconfig.AdminCommandList {
 	return c.commandsChannel
 }
 
-func (c *config) configMapEventHandler(ctx context.Context, evCh <-chan watch.Event) bool {
+func (c *config) configMapEventHandler(ctx context.Context, evCh <-chan watch.Event) {
 	for {
 		select {
 		case <-ctx.Done():
-			return false
+			return
 		case event, ok := <-evCh:
 			if !ok {
-				return true // restart watcher
+				return // restart watcher
 			}
 			switch event.Type {
+			case watch.Error:
+				return
 			case watch.Deleted:
 				if m, ok := event.Object.(*core.ConfigMap); ok {
 					clog.Debugf(ctx, "%s %s", event.Type, m.Name)
-					c.refreshFile(ctx, nil)
+					c.refreshFile(ctx, nil, time.Time{})
 				}
 			case watch.Added, watch.Modified:
 				if m, ok := event.Object.(*core.ConfigMap); ok {
 					clog.Debugf(ctx, "%s %s", event.Type, m.Name)
-					c.refreshFile(ctx, m.Data)
+					c.refreshFile(ctx, m.Data, time.Time{})
 				}
 			}
 		}
@@ -157,9 +187,19 @@ func AmendClientConfig(ctx context.Context, cfg client.Config) bool {
 	return changed
 }
 
-func (c *config) refreshFile(ctx context.Context, mapData map[string]string) {
+func (c *config) refreshFile(ctx context.Context, mapData map[string]string, before time.Time) {
+	var pending tmconfig.AdminCommandList
 	c.Lock()
-	defer c.Unlock()
+	defer func() {
+		c.Unlock()
+		// A full channel must not drop the last update or block config readers.
+		if len(pending) > 0 {
+			select {
+			case c.commandsChannel <- pending:
+			case <-ctx.Done():
+			}
+		}
+	}()
 	if yml, ok := mapData[tmconfig.ClientConfigFileName]; ok {
 		data := []byte(yml)
 		if !bytes.Equal(data, c.clientYAML) {
@@ -227,19 +267,17 @@ func (c *config) refreshFile(ctx context.Context, mapData map[string]string) {
 	}
 	if yml, ok := mapData[tmconfig.AdminCommandsFileName]; ok {
 		data := []byte(yml)
-		if !bytes.Equal(data, c.adminCommandsYAML) {
+		if !before.IsZero() || !bytes.Equal(data, c.adminCommandsYAML) {
 			var al tmconfig.AdminCommandList
-			err := yaml.Unmarshal(data, &al)
+			err := al.UnmarshalYAML(data)
 			if err != nil {
-				clog.Errorf(ctx, "failed to unmarshal YAML from %s: %v", tmconfig.AdminCommandsFileName, err)
+				clog.Errorf(ctx, "invalid YAML in %s", tmconfig.AdminCommandsFileName)
 			} else {
-				select {
-				case c.commandsChannel <- al:
-					c.adminCommandsYAML = data
-					clog.Debugf(ctx, "Refreshed admin commands:\n%s", yml)
-				default:
-					clog.Warnf(ctx, "Unable to refreshed admin commands:\n%s", yml)
+				for i := range al {
+					al[i].ReconcileBefore = before
 				}
+				c.adminCommandsYAML = data
+				pending = al
 			}
 		}
 	} else if len(c.adminCommandsYAML) > 0 {

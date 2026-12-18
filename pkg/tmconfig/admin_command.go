@@ -2,6 +2,7 @@ package tmconfig
 
 import (
 	"encoding/json/v2"
+	"time"
 
 	"sigs.k8s.io/yaml"
 )
@@ -13,6 +14,10 @@ const (
 )
 
 type AdminCommand struct {
+	// ReconcileBefore is a manager-local bound on the target of a resynced
+	// command. It must never come from the ConfigMap.
+	ReconcileBefore time.Time `json:"-"`
+
 	Name CommandName `json:"name"`
 	Args []string    `json:"args"`
 
