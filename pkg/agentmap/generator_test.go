@@ -137,3 +137,30 @@ func TestUndeclaredNumericPortOnSingleContainerPodIsAssigned(t *testing.T) {
 		t.Fatalf("unexpected container configs: %+v", ccs)
 	}
 }
+
+// Repeated admissions must produce the same mount map as workload reconciliation.
+func TestGenerateOverlappingMountPolicies(t *testing.T) {
+	const path = "/scratch/data"
+	cfg := &GeneratorConfig{MountPolicies: types.MountPolicies{
+		"/": types.MountPolicyIgnore, "/scratch": types.MountPolicyLocal, "data": types.MountPolicyRemote,
+	}}
+	cn := &core.Container{Name: "app", VolumeMounts: []core.VolumeMount{{Name: "data", MountPath: path}}}
+	for range 100 {
+		config := cfg.newContainerConfig(cn, 0, nil, 0)
+		if _, ok := config.Mounts[path]; ok {
+			t.Fatalf("ignored mount included in generated config: %v", config.Mounts)
+		}
+	}
+	delete(cfg.MountPolicies, "/")
+	if got := cfg.newContainerConfig(cn, 0, nil, 0).Mounts[path]; got != types.MountPolicyLocal {
+		t.Fatalf("local mount resolved to %v", got)
+	}
+	cfg.MountPolicies["/scratch"] = types.MountPolicyRemoteReadOnly
+	if got := cfg.newContainerConfig(cn, 0, nil, 0).Mounts[path]; got != types.MountPolicyRemoteReadOnly {
+		t.Fatalf("read-only mount resolved to %v", got)
+	}
+	delete(cfg.MountPolicies, "/scratch")
+	if got := cfg.newContainerConfig(cn, 0, nil, 0).Mounts[path]; got != types.MountPolicyRemote {
+		t.Fatalf("remote mount resolved to %v", got)
+	}
+}

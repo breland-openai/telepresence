@@ -242,6 +242,8 @@ Telepresence enables control over what volumes that will be shared with connecti
 policy can be declared for a volume name, or for paths matching a path prefix, and can be added either as a Helm
 chart value using `agents.mountPolicies` or using the workload annotation `telepresence.io/mount-policies`.
 
+When several keys match a mount, the most restrictive policy wins: `Ignore`, then `Local`, then `RemoteReadOnly`, then `Remote`.
+
 Possible Mount Policies are:
 
 | Policy         | Meaning                                                                                              |

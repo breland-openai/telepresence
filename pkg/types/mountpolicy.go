@@ -154,10 +154,12 @@ func (iv MountPolicies) getIgnoreAnnotations(ctx context.Context, anns map[strin
 }
 
 func (iv MountPolicies) Get(volumeName, mountPath string) MountPolicy {
+	// Policies are ordered from least to most restrictive.
+	result := MountPolicyRemote
 	for key, policy := range iv {
 		if key == volumeName || strings.HasPrefix(mountPath, key) {
-			return policy
+			result = max(result, policy)
 		}
 	}
-	return MountPolicyRemote
+	return result
 }
