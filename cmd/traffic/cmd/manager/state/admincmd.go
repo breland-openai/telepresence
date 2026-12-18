@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/puzpuzpuz/xsync/v4"
+	"github.com/telepresenceio/clog"
 	"github.com/telepresenceio/telepresence/v2/cmd/traffic/cmd/manager/managerutil"
 	"github.com/telepresenceio/telepresence/v2/pkg/tmconfig"
 )
@@ -32,21 +33,51 @@ func (s *State) removeAdminIntercept(c tmconfig.AdminCommand) {
 	}
 }
 
-// RunAdminCommands processes a complete snapshot and acknowledges valid removals.
-func (s *State) RunAdminCommands(l tmconfig.AdminCommandList) error {
-	return s.runAdminCommands(s.backgroundCtx, l)
+func (s *State) watchAdminCommands(ctx context.Context, updates <-chan tmconfig.AdminCommandList) error {
+	var batch tmconfig.AdminCommandList
+	var wake <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case next, ok := <-updates:
+			if !ok {
+				return nil
+			}
+			batch = next
+		case <-wake:
+		}
+		due, err := s.processAdminCommands(ctx, batch)
+		if err != nil {
+			clog.Errorf(ctx, "Error running admin commands: %v", err)
+		}
+		wake = nil
+		if !due.IsZero() {
+			wake = time.After(time.Until(due))
+		} else {
+			batch = nil
+		}
+	}
 }
 
-func (s *State) runAdminCommands(ctx context.Context, l tmconfig.AdminCommandList) error {
+// RunAdminCommands processes a complete snapshot and acknowledges valid removals.
+func (s *State) RunAdminCommands(l tmconfig.AdminCommandList) error {
+	_, err := s.processAdminCommands(s.backgroundCtx, l)
+	return err
+}
+
+func (s *State) processAdminCommands(ctx context.Context, l tmconfig.AdminCommandList) (time.Time, error) {
+	var due time.Time
 	s.adminMu.Lock()
 	defer s.adminMu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return err
+		return due, err
 	}
 	now := time.Now().UnixNano()
 	current := make(map[tmconfig.RemovalKey]bool, len(l))
 	var errs error
 	acknowledge := false
+	retired := 0
 	for _, cmd := range l {
 		key, valid := cmd.RemovalKey()
 		if !valid {
@@ -59,18 +90,30 @@ func (s *State) runAdminCommands(ctx context.Context, l tmconfig.AdminCommandLis
 		// Client timestamps are not a global ordering. A concurrent append may
 		// precede an already processed command on another client's clock.
 		processed, seen := s.adminSnapshot[key]
-		if !seen {
-			processed = cmd.Timestamp <= now
-			if processed {
-				s.removeAdminIntercept(cmd)
+		switch {
+		case processed:
+		case cmd.Timestamp > now:
+			if due.IsZero() || cmd.Timestamp < due.UnixNano() {
+				due = time.Unix(0, cmd.Timestamp)
 			}
+		case seen:
+			// A future timestamp cannot identify the intended generation. Retire
+			// the exact request once due, without acting on a replacement.
+			processed = true
+			retired++
+		default:
+			processed = true
+			s.removeAdminIntercept(cmd)
 		}
 		current[key] = processed
 		acknowledge = acknowledge || processed
+	}
+	if retired > 0 {
+		clog.Warnf(ctx, "Retiring %d future-dated removals without executing them; submit fresh requests", retired)
 	}
 	s.adminSnapshot = current
 	if acknowledge {
 		errs = errors.Join(errs, tmconfig.ClearProcessedCommands(ctx, managerutil.GetEnv(s.backgroundCtx).ManagerNamespace, current))
 	}
-	return errs
+	return due, errs
 }

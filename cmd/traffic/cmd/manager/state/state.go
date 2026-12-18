@@ -165,17 +165,7 @@ func NewState(ctx context.Context, g log.Group, adminCommandCh <-chan tmconfig.A
 	g.Go("expired-GC", s.runSessionGCLoop)
 	g.Go("node-agent-GC", s.reconcileNodeAgentJobsLoop)
 	g.Go("admin-commands", func(ctx context.Context) error {
-		for {
-			select {
-			case <-ctx.Done():
-				return nil
-			case al := <-adminCommandCh:
-				err := s.runAdminCommands(ctx, al)
-				if err != nil {
-					clog.Errorf(ctx, "Error running admin commands: %v", err)
-				}
-			}
-		}
+		return s.watchAdminCommands(ctx, adminCommandCh)
 	})
 	return s
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -195,5 +196,52 @@ func TestCancelThrottledAcknowledgement(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 	case <-time.After(time.Second):
 		t.Fatal("retry ignored shutdown")
+	}
+}
+
+func TestFutureAdminCommand(t *testing.T) {
+	for _, mode := range []string{"quiet", "redelivery"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const ns = "test"
+				queue := tmconfig.AdminCommandList{{Name: tmconfig.RemoveIntercept, Args: []string{"one:a"}, Timestamp: time.Now().Add(time.Second).UnixNano()}}
+				data, err := queue.MarshalYAML()
+				require.NoError(t, err)
+				client := fake.NewClientset(&core.ConfigMap{ObjectMeta: meta.ObjectMeta{Name: tmconfig.CfgConfigMapName, Namespace: ns}, Data: map[string]string{tmconfig.AdminCommandsFileName: string(data)}})
+				ctx, cancel := context.WithCancel(managerutil.WithEnv(k8sapi.WithK8sInterface(t.Context(), client), &managerutil.Env{ManagerNamespace: ns}))
+				defer cancel()
+				st := &State{backgroundCtx: ctx, intercepts: cache.NewMap[string, *Intercept](interceptEqual, time.Millisecond)}
+				add := func() *Intercept {
+					ic := st.NewInterceptInfo("one:a", &rpc.CreateInterceptRequest{Session: &rpc.SessionInfo{SessionId: "one"}, InterceptSpec: &rpc.InterceptSpec{Name: "a"}})
+					st.intercepts.Store("one:a", ic)
+					return ic
+				}
+				add()
+				if mode == "quiet" {
+					updates := make(chan tmconfig.AdminCommandList, 1)
+					updates <- queue
+					go func() { _ = st.watchAdminCommands(ctx, updates) }()
+					synctest.Wait()
+				} else {
+					require.NoError(t, st.RunAdminCommands(queue))
+				}
+				time.Sleep(time.Millisecond)
+				replacement := add()
+				cm, err := tmconfig.ReadConfig(ctx, ns)
+				require.NoError(t, err)
+				require.Equal(t, string(data), cm.Data[tmconfig.AdminCommandsFileName])
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if mode == "redelivery" {
+					require.NoError(t, st.RunAdminCommands(queue))
+				}
+				cm, err = tmconfig.ReadConfig(ctx, ns)
+				require.NoError(t, err)
+				require.Equal(t, "[]", strings.TrimSpace(cm.Data[tmconfig.AdminCommandsFileName]))
+				got, ok := st.GetIntercept("one:a")
+				require.True(t, ok)
+				require.Same(t, replacement, got)
+			})
+		})
 	}
 }
