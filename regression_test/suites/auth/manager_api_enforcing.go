@@ -205,3 +205,44 @@ func (s *MgrapiEnforcing) Test_StreamLogsNamesNoPodsWithoutLogsGrant() {
 		}
 	}
 }
+
+// Test_InitialAgentPods starts a second authenticated session after the CLI
+// has established an intercept. A replacement watch must see the existing pod
+// on its first agent frame, even if the combined stream sends intercepts first.
+func (s *MgrapiEnforcing) Test_InitialAgentPods() {
+	t, ctx, r, ns := s.T(), s.Ctx(), s.R(), s.AppNamespace()
+	s.Manager()
+	wl := s.Workload(workloads.Echo("initial-agent"))
+	ls := s.LocalEcho()
+	conn := s.Connect()
+	a := conn.Intercept(t, wl, rt.ToLocal(ls, "http"), cli.MountFalse())
+	defer a.Detach(t)
+	tok := kubectlCreateToken(t, ctx, r, managers.TestServiceAccount)
+	mc, tokCtx, si := dialAndArrive(t, ctx, r, ns, "initial-agent-reader", tok)
+	watchCtx, cancel := context.WithTimeout(tokCtx, 30*time.Second)
+	defer cancel()
+	check := func(delta *manager.AgentPodInfoDelta) {
+		t.Helper()
+		for _, pod := range delta.Upserts {
+			if pod.Namespace == ns && pod.WorkloadName == wl.Name {
+				return
+			}
+		}
+		t.Fatalf("first agent frame omitted %s", wl.Name)
+	}
+	pods, err := mc.WatchAgentPodsInNamespacesDelta(watchCtx, &manager.AgentsRequest{Session: si, Namespaces: []string{ns}})
+	s.Require().NoError(err)
+	first, err := pods.Recv()
+	s.Require().NoError(err)
+	check(first)
+	events, err := mc.WatchSessionEvents(watchCtx, &manager.SessionEventsRequest{Session: si})
+	s.Require().NoError(err)
+	for {
+		event, err := events.Recv()
+		s.Require().NoError(err)
+		if event.AgentPods != nil {
+			check(event.AgentPods)
+			return
+		}
+	}
+}

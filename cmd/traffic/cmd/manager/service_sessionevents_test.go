@@ -504,3 +504,48 @@ func recvPodsDeltaStream(t *testing.T, s rpc.Manager_WatchAgentPodsDeltaClient) 
 		}
 	}
 }
+
+// A new watch replaces the client's prior snapshot, including on retry.
+// Only intercept-only frames may precede the first complete pod projection.
+func TestAgentPodInitialSnapshot(t *testing.T) {
+	clientfeaturestesting.SetFeatureDuringTest(t, clientfeatures.WatchListClient, false)
+	ctx, cancel := context.WithTimeout(testutil.NewContext(t, true), 15*time.Second)
+	defer cancel()
+	conn, mgr, svcCtx := getTestClientConnAndService(ctx, t, nil)
+	defer conn.Close()
+	client := rpc.NewManagerClient(conn)
+	sess, err := client.ArriveAsClient(ctx, testdata.GetTestClients(t)["alice"])
+	require.NoError(t, err)
+	agents := testdata.GetTestAgents(t)
+	a, b := agents["hello"], agents["demo1"]
+	a.PodIp, b.PodIp = "10.1.2.3", "10.1.2.4"
+	restoreTestAgents(svcCtx, mgr, a, b)
+	want := map[string]struct{}{a.PodUid: {}, b.PodUid: {}}
+	for _, combined := range []bool{false, true} {
+		for attempt := range 2 {
+			watchCtx, stop := context.WithCancel(ctx)
+			t.Cleanup(stop)
+			var recv func() (*rpc.AgentPodInfoDelta, error)
+			if combined {
+				stream, err := client.WatchSessionEvents(watchCtx, &rpc.SessionEventsRequest{Session: sess})
+				require.NoError(t, err)
+				recv = func() (*rpc.AgentPodInfoDelta, error) {
+					for {
+						event, err := stream.Recv()
+						if err != nil || event.AgentPods != nil {
+							return event.GetAgentPods(), err
+						}
+					}
+				}
+			} else {
+				stream, err := client.WatchAgentPodsInNamespacesDelta(watchCtx, &rpc.AgentsRequest{Session: sess, Namespaces: []string{"default"}})
+				require.NoError(t, err)
+				recv = stream.Recv
+			}
+			first, err := recv()
+			require.NoError(t, err)
+			require.Equal(t, want, upsertPodIDs(first), "combined=%t attempt=%d", combined, attempt)
+			stop()
+		}
+	}
+}

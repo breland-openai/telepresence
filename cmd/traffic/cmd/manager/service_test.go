@@ -1462,8 +1462,14 @@ func TestAgentPodWatchWithdrawsAndRestoresInactivePod(t *testing.T) {
 	projection.m = pods
 	agents := make(chan cache.Delta[tunnel.SessionID, *state.AgentSession], 1)
 	intercepts := make(chan cache.Delta[string, *state.Intercept], 1)
-	projection.run(ctx, ctx.Done(), agents, intercepts)
-	deltas := projection.subscribe(ctx.Done())
+	ready := projection.run(ctx, ctx.Done(), agents, intercepts)
+	agents <- cache.Delta[tunnel.SessionID, *state.AgentSession]{}
+	var deltas agentPodDeltas
+	select {
+	case deltas = <-ready:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for initial projection")
+	}
 	next := func() cache.Delta[string, *rpc.AgentPodInfo] {
 		t.Helper()
 		select {
@@ -1474,7 +1480,7 @@ func TestAgentPodWatchWithdrawsAndRestoresInactivePod(t *testing.T) {
 			return cache.Delta[string, *rpc.AgentPodInfo]{}
 		}
 	}
-	_ = next() // initial snapshot
+	require.Empty(t, next().Upserts)
 	const id = "agent:pod-uid"
 	agent := &state.AgentSession{AgentInfo: &rpc.AgentInfo{
 		Name: "api", Namespace: "default", PodName: "api-0", PodUid: "pod-uid", PodIp: "10.0.0.3",
