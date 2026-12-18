@@ -37,7 +37,9 @@ func TestReconcileAdminCommands(t *testing.T) {
 	newer := cmd("one:a")
 	newer.Timestamp++
 	unrelated := tmconfig.AdminCommand{Name: "other", Args: []string{"value"}, Timestamp: old.UnixNano()}
-	remaining := tmconfig.AdminCommandList{concurrent, newer, unrelated}
+	future := cmd("one:e")
+	future.Timestamp = time.Now().Add(time.Hour).UnixNano()
+	remaining := tmconfig.AdminCommandList{concurrent, newer, unrelated, future, cmd("bad-id")}
 	data, err := append(commands, remaining...).MarshalYAML()
 	require.NoError(t, err)
 	cm := &core.ConfigMap{
@@ -65,7 +67,7 @@ func TestReconcileAdminCommands(t *testing.T) {
 	original := add("one:a", "one", "a", old)
 	original.addFinalizer(func(context.Context, *rpc.InterceptInfo) error {
 		removed++
-		add("one:a", "one", "a", before.Add(time.Second))
+		add("one:a", "one", "a", before.Add(2*time.Second))
 		return nil
 	})
 	add("two:a", "two", "a", old)
@@ -83,12 +85,32 @@ func TestReconcileAdminCommands(t *testing.T) {
 	updated, err := tmconfig.ReadConfig(ctx, ns)
 	require.NoError(t, err)
 	require.Equal(t, "unchanged", updated.Data["other"])
-	var got tmconfig.AdminCommandList
+	got := make(tmconfig.AdminCommandList, 0, len(remaining)+1)
 	require.NoError(t, got.UnmarshalYAML([]byte(updated.Data[tmconfig.AdminCommandsFileName])))
 	for i := range remaining {
 		remaining[i].ReconcileBefore = time.Time{}
 	}
 	require.Equal(t, remaining, got)
+	// A different session appended a request with exactly the same timestamp.
+	// The first acknowledgement preserved it. Its own delivery must act on it.
+	// A live update can still contain an earlier recovery command. It
+	// must not lose its original protection when the watch delivers it again.
+	replay := commands[2]
+	replay.ReconcileBefore = time.Time{}
+	deliveryErr := st.RunAdminCommands(append(got, replay))
+	_, kept := st.GetIntercept("one:b")
+	require.True(t, kept, "overlapping snapshot replayed a retired command")
+	_, exists := st.GetIntercept("two:a")
+	require.False(t, exists, "concurrent removal was acknowledged without executing")
+	require.Error(t, deliveryErr)
+	_, exists = st.GetIntercept("one:a")
+	require.True(t, exists, "replacement was removed")
+	updated, err = tmconfig.ReadConfig(ctx, ns)
+	require.NoError(t, err)
+	require.NoError(t, got.UnmarshalYAML([]byte(updated.Data[tmconfig.AdminCommandsFileName])))
+	require.Equal(t, remaining[2:], got)
+	require.Error(t, st.RunAdminCommands(got))
+	require.Len(t, st.adminSnapshot, 1, "only the pending future request remains in memory")
 }
 
 func TestOversizeAdminQueueRecovery(t *testing.T) {
@@ -112,4 +134,66 @@ func TestOversizeAdminQueueRecovery(t *testing.T) {
 	updated, err := tmconfig.ReadConfig(ctx, ns)
 	require.NoError(t, err)
 	require.Equal(t, "[]", strings.TrimSpace(updated.Data[tmconfig.AdminCommandsFileName]))
+}
+
+func TestQuietAdminSnapshotRetriesAcknowledgment(t *testing.T) {
+	const ns = "test"
+	cmd := tmconfig.AdminCommand{Name: tmconfig.RemoveIntercept, Args: []string{"one:a"}, Timestamp: time.Now().UnixNano()}
+	queue := tmconfig.AdminCommandList{cmd}
+	data, err := queue.MarshalYAML()
+	require.NoError(t, err)
+	cm := &core.ConfigMap{
+		ObjectMeta: meta.ObjectMeta{Name: tmconfig.CfgConfigMapName, Namespace: ns},
+		Data:       map[string]string{tmconfig.AdminCommandsFileName: string(data)},
+	}
+	client := fake.NewClientset(cm)
+	attempts := 0
+	client.PrependReactor("update", "configmaps", func(ktest.Action) (bool, runtime.Object, error) {
+		attempts++
+		switch attempts {
+		case 1:
+			return true, nil, apierrors.NewTooManyRequests("temporary", 0)
+		case 2, 3, 4:
+			return true, nil, apierrors.NewServiceUnavailable("temporary")
+		default:
+			return false, nil, nil
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ctx = managerutil.WithEnv(k8sapi.WithK8sInterface(ctx, client), &managerutil.Env{ManagerNamespace: ns})
+	st := &State{backgroundCtx: ctx, intercepts: cache.NewMap[string, *Intercept](interceptEqual, time.Millisecond)}
+	require.NoError(t, st.RunAdminCommands(queue))
+	require.Equal(t, 5, attempts)
+	updated, err := tmconfig.ReadConfig(ctx, ns)
+	require.NoError(t, err)
+	require.Equal(t, "[]", strings.TrimSpace(updated.Data[tmconfig.AdminCommandsFileName]))
+}
+
+func TestCancelThrottledAcknowledgement(t *testing.T) {
+	client := fake.NewClientset()
+	ctx, cancel := context.WithCancel(k8sapi.WithK8sInterface(t.Context(), client))
+	defer cancel()
+	tried := make(chan struct{}, 1)
+	client.PrependReactor("get", "configmaps", func(ktest.Action) (bool, runtime.Object, error) {
+		tried <- struct{}{}
+		return true, nil, apierrors.NewTooManyRequests("busy", 60)
+	})
+	cmd := tmconfig.AdminCommand{Name: tmconfig.RemoveIntercept, Args: []string{"one:a"}, Timestamp: time.Now().UnixNano()}
+	key, valid := cmd.RemovalKey()
+	require.True(t, valid)
+	done := make(chan error, 1)
+	go func() { done <- tmconfig.ClearProcessedCommands(ctx, "test", map[tmconfig.RemovalKey]bool{key: true}) }()
+	select {
+	case <-tried:
+	case <-time.After(time.Second):
+		t.Fatal("no acknowledgement attempt")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("retry ignored shutdown")
+	}
 }

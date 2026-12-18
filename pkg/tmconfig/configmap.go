@@ -3,10 +3,14 @@ package tmconfig
 import (
 	"context"
 	"slices"
+	"strings"
+	"time"
 
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 
 	"github.com/telepresenceio/telepresence/v2/pkg/agentconfig"
@@ -66,32 +70,58 @@ func ClearCommands(ctx context.Context, namespace string, olderThan int64) error
 	return clearMatching(ctx, namespace, func(command AdminCommand) bool { return command.Timestamp <= olderThan })
 }
 
-// ClearProcessedCommands acknowledges only the removals in a delivered snapshot.
-// Concurrent appends may have equal or older timestamps due to client clock skew.
-func ClearProcessedCommands(ctx context.Context, namespace string, processed AdminCommandList) error {
-	type key struct {
-		id        string
-		timestamp int64
+// RemovalKey identifies an exact removeIntercept request across overlapping snapshots.
+type RemovalKey struct {
+	id        string
+	timestamp int64
+}
+
+// RemovalKey returns false for other commands and malformed removal requests.
+func (c AdminCommand) RemovalKey() (RemovalKey, bool) {
+	if c.Name != RemoveIntercept || len(c.Args) != 1 || c.Timestamp <= 0 {
+		return RemovalKey{}, false
 	}
-	seen := make(map[key]struct{}, len(processed))
-	for _, cmd := range processed {
-		if cmd.Name == RemoveIntercept && len(cmd.Args) == 1 {
-			seen[key{cmd.Args[0], cmd.Timestamp}] = struct{}{}
+	session, name, ok := strings.Cut(c.Args[0], ":")
+	if !ok || session == "" || name == "" || strings.ContainsAny(c.Args[0], " \t\r\n") || strings.Contains(name, ":") {
+		return RemovalKey{}, false
+	}
+	return RemovalKey{c.Args[0], c.Timestamp}, true
+}
+
+// ClearProcessedCommands retries only the acknowledgement. There may never be
+// another watch event after a failed update. Each retry reads the current object.
+func ClearProcessedCommands(ctx context.Context, namespace string, processed map[RemovalKey]bool) error {
+	match := func(cmd AdminCommand) bool {
+		key, ok := cmd.RemovalKey()
+		return ok && processed[key]
+	}
+	delay := wait.Backoff{Duration: 50 * time.Millisecond, Factor: 2, Jitter: 0.2, Steps: 10, Cap: 15 * time.Second}
+	for ctx.Err() == nil {
+		err := clearMatching(ctx, namespace, match)
+		if err == nil || !retryableAcknowledgement(err) {
+			return err
+		}
+		d := delay.Step()
+		if seconds, ok := apierrors.SuggestsClientDelay(err); ok {
+			d = max(d, time.Duration(seconds)*time.Second)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
 		}
 	}
-	return clearMatching(ctx, namespace, func(cmd AdminCommand) bool {
-		if cmd.Name != RemoveIntercept || len(cmd.Args) != 1 {
-			return false
-		}
-		_, ok := seen[key{cmd.Args[0], cmd.Timestamp}]
-		return ok
-	})
+	return ctx.Err()
+}
+
+func retryableAcknowledgement(err error) bool {
+	return apierrors.IsConflict(err) || apierrors.IsTooManyRequests(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsInternalError(err) ||
+		apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || utilnet.IsTimeout(err) ||
+		utilnet.IsConnectionReset(err) || utilnet.IsConnectionRefused(err) || utilnet.IsProbableEOF(err)
 }
 
 func clearMatching(ctx context.Context, namespace string, match func(AdminCommand) bool) error {
-	return retry.OnError(retry.DefaultBackoff, func(err error) bool {
-		return apierrors.IsConflict(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err)
-	}, func() error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		cm, err := ReadConfig(ctx, namespace)
 		if err != nil {
 			return err

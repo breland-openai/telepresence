@@ -1,9 +1,8 @@
 package state
 
 import (
+	"context"
 	"errors"
-	"fmt"
-	"sync/atomic"
 	"time"
 
 	"github.com/puzpuzpuz/xsync/v4"
@@ -11,62 +10,67 @@ import (
 	"github.com/telepresenceio/telepresence/v2/pkg/tmconfig"
 )
 
-func (s *State) runAdminCommand(c tmconfig.AdminCommand) error {
-	switch c.Name {
-	case tmconfig.RemoveIntercept:
-		if len(c.Args) != 1 {
-			return fmt.Errorf("%s requires exactly one argument", c.Name)
+func (s *State) removeAdminIntercept(c tmconfig.AdminCommand) {
+	// An ID can be reused. Check and delete in the same critical section;
+	// never let delayed delivery remove a replacement or a changed spec.
+	id := c.Args[0]
+	var removed *Intercept
+	s.intercepts.Compute(id, func(cur *Intercept, loaded bool) (*Intercept, xsync.ComputeOp) {
+		if !loaded || cur.GetModifiedAt() == nil || !cur.ModifiedAt.IsValid() ||
+			cur.GetClientSession().GetSessionId() == "" || cur.GetClientSession().GetSessionId()+":"+cur.GetSpec().GetName() != id {
+			return cur, xsync.CancelOp
 		}
-		// An ID can be reused. Check and delete in the same critical section;
-		// never let delayed delivery remove a replacement or a changed spec.
-		id := c.Args[0]
-		var removed *Intercept
-		s.intercepts.Compute(id, func(cur *Intercept, loaded bool) (*Intercept, xsync.ComputeOp) {
-			if !loaded || cur.GetModifiedAt() == nil || !cur.ModifiedAt.IsValid() ||
-				cur.GetClientSession().GetSessionId() == "" || cur.GetClientSession().GetSessionId()+":"+cur.GetSpec().GetName() != id {
-				return cur, xsync.CancelOp
-			}
-			modified := cur.ModifiedAt.AsTime()
-			if modified.UnixNano() >= c.Timestamp || (!c.ReconcileBefore.IsZero() && !modified.Before(c.ReconcileBefore)) {
-				return cur, xsync.CancelOp
-			}
-			removed = cur
-			return nil, xsync.DeleteOp
-		})
-		if removed != nil {
-			removed.terminate(s.backgroundCtx)
+		modified := cur.ModifiedAt.AsTime()
+		if modified.UnixNano() >= c.Timestamp || (!c.ReconcileBefore.IsZero() && !modified.Before(c.ReconcileBefore)) {
+			return cur, xsync.CancelOp
 		}
-		return nil
-	default:
-		return fmt.Errorf("unknown admin command %q", c.Name)
+		removed = cur
+		return nil, xsync.DeleteOp
+	})
+	if removed != nil {
+		removed.terminate(s.backgroundCtx)
 	}
 }
 
-// RunAdminCommands executes all admin commands that have a timestamp greater than the given lastRun.
+// RunAdminCommands processes a complete snapshot and acknowledges valid removals.
 func (s *State) RunAdminCommands(l tmconfig.AdminCommandList) error {
-	now := time.Now().UnixNano()
-	lri := atomic.LoadInt64(&s.lastAdminRun)
-	if !atomic.CompareAndSwapInt64(&s.lastAdminRun, lri, now) {
-		return nil
+	return s.runAdminCommands(s.backgroundCtx, l)
+}
+
+func (s *State) runAdminCommands(ctx context.Context, l tmconfig.AdminCommandList) error {
+	s.adminMu.Lock()
+	defer s.adminMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	processed := make(tmconfig.AdminCommandList, 0, len(l))
+	now := time.Now().UnixNano()
+	current := make(map[tmconfig.RemovalKey]bool, len(l))
 	var errs error
+	acknowledge := false
 	for _, cmd := range l {
-		if cmd.Timestamp > now || cmd.Timestamp <= 0 {
+		key, valid := cmd.RemovalKey()
+		if !valid {
+			errs = errors.New("invalid or unsupported admin command")
 			continue
 		}
-		if cmd.Timestamp > lri {
-			if err := s.runAdminCommand(cmd); err != nil {
-				errs = errors.Join(errs, err)
-				continue
+		if _, duplicate := current[key]; duplicate {
+			continue
+		}
+		// Client timestamps are not a global ordering. A concurrent append may
+		// precede an already processed command on another client's clock.
+		processed, seen := s.adminSnapshot[key]
+		if !seen {
+			processed = cmd.Timestamp <= now
+			if processed {
+				s.removeAdminIntercept(cmd)
 			}
 		}
-		if cmd.Name == tmconfig.RemoveIntercept && len(cmd.Args) == 1 {
-			processed = append(processed, cmd)
-		}
+		current[key] = processed
+		acknowledge = acknowledge || processed
 	}
-	if len(processed) > 0 {
-		errs = errors.Join(errs, tmconfig.ClearProcessedCommands(s.backgroundCtx, managerutil.GetEnv(s.backgroundCtx).ManagerNamespace, processed))
+	s.adminSnapshot = current
+	if acknowledge {
+		errs = errors.Join(errs, tmconfig.ClearProcessedCommands(ctx, managerutil.GetEnv(s.backgroundCtx).ManagerNamespace, current))
 	}
 	return errs
 }
