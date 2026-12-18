@@ -22,6 +22,7 @@ import (
 	"github.com/telepresenceio/telepresence/v2/pkg/annotation"
 	"github.com/telepresenceio/telepresence/v2/pkg/informer"
 	"github.com/telepresenceio/telepresence/v2/pkg/k8sapi"
+	tpTypes "github.com/telepresenceio/telepresence/v2/pkg/types"
 )
 
 const untrustedNs, untrustedName = "some-ns", "echo"
@@ -157,4 +158,47 @@ func TestInject_DeleteReviewDoesNotInactivate(t *testing.T) {
 	known.DeletionTimestamp = &now
 	cw.(*configWatcher).inactivateTerminating(ctx, known, false)
 	assert.True(t, cw.IsInactive("known-uid"))
+}
+
+func TestAdmissionMountPolicyMatchesEvictionConfig(t *testing.T) {
+	ctx := untrustedInjectorContext(t, map[string]string{annotation.InjectIgnoreVolumeMounts: "/"})
+	env := managerutil.GetEnv(ctx)
+	env.AgentMountPolicies = tpTypes.MountPolicies{"/scratch": tpTypes.MountPolicyLocal}
+	env.AgentInjectorMutationAware = true
+	store := informer.GetK8sFactory(ctx, "").Apps().V1().Deployments().Informer().GetStore()
+	obj, found, err := store.GetByKey(untrustedNs + "/" + untrustedName)
+	require.NoError(t, err)
+	require.True(t, found)
+	dep := obj.(*apps.Deployment).DeepCopy()
+	mount := core.VolumeMount{Name: "data", MountPath: "/scratch/data"}
+	dep.Spec.Template.Spec.Containers[0].VolumeMounts = []core.VolumeMount{mount}
+	require.NoError(t, store.Update(dep))
+	gc, err := env.GeneratorConfig(managerutil.GetAgentImage(ctx))
+	require.NoError(t, err)
+	wl := k8sapi.Deployment(dep)
+	wanted, err := gc.Generate(ctx, wl, nil)
+	require.NoError(t, err)
+	injector := agentInjector{agentConfigs: NewWatcher()}
+	for _, name := range []string{"replacement-one", "replacement-two"} {
+		pod := untrustedPod(name, map[string]string{annotation.InjectTrafficAgent: "enabled"})
+		ops, err := injector.Inject(ctx, toAdmissionRequest(podResource, pod))
+		require.NoError(t, err)
+		var admitted string
+		for _, op := range ops {
+			if op.Path == "/metadata/annotations" {
+				admitted = op.Value.(map[string]string)[annotation.Config]
+			}
+		}
+		require.NotEmpty(t, admitted)
+		live := agentPod(untrustedNs, name, untrustedName, k8sapi.DeploymentKind, admitted, true)
+		live.OwnerReferences[0].UID = dep.UID
+		f := newEvictionFixture(t, ctx, env.EnabledWorkloadKinds, dep, live)
+		f.evictionsSucceed()
+		f.cw.requestEviction(f.ctx, wl, wanted)
+		refused := f.cw.RefuseAgent(live.UID)
+		_, err = f.cw.reconcile(f.ctx, workloadKeyOf(wl))
+		require.NoError(t, err)
+		require.Zero(t, f.evictions.Load())
+		require.False(t, refused)
+	}
 }
