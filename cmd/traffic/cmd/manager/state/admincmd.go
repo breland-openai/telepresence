@@ -1,52 +1,119 @@
 package state
 
 import (
+	"context"
 	"errors"
-	"fmt"
-	"sync/atomic"
 	"time"
 
+	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/telepresenceio/clog"
 	"github.com/telepresenceio/telepresence/v2/cmd/traffic/cmd/manager/managerutil"
 	"github.com/telepresenceio/telepresence/v2/pkg/tmconfig"
 )
 
-func (s *State) runAdminCommand(c tmconfig.AdminCommand) error {
-	switch c.Name {
-	case tmconfig.RemoveIntercept:
-		if len(c.Args) != 1 {
-			return fmt.Errorf("%s requires exactly one argument", c.Name)
+func (s *State) removeAdminIntercept(c tmconfig.AdminCommand) {
+	// An ID can be reused. Check and delete in the same critical section;
+	// never let delayed delivery remove a replacement or a changed spec.
+	id := c.Args[0]
+	var removed *Intercept
+	s.intercepts.Compute(id, func(cur *Intercept, loaded bool) (*Intercept, xsync.ComputeOp) {
+		if !loaded || cur.GetModifiedAt() == nil || !cur.ModifiedAt.IsValid() ||
+			cur.GetClientSession().GetSessionId() == "" || cur.GetClientSession().GetSessionId()+":"+cur.GetSpec().GetName() != id {
+			return cur, xsync.CancelOp
 		}
-		interceptID := c.Args[0]
-		clog.Debugf(s.backgroundCtx, "Removing intercept with ID %q", interceptID)
-		s.RemoveIntercept(interceptID)
-		return nil
-	default:
-		return fmt.Errorf("unknown admin command %q", c.Name)
+		modified := cur.ModifiedAt.AsTime()
+		if modified.UnixNano() >= c.Timestamp || (!c.ReconcileBefore.IsZero() && !modified.Before(c.ReconcileBefore)) {
+			return cur, xsync.CancelOp
+		}
+		removed = cur
+		return nil, xsync.DeleteOp
+	})
+	if removed != nil {
+		removed.terminate(s.backgroundCtx)
 	}
 }
 
-// RunAdminCommands executes all admin commands that have a timestamp greater than the given lastRun.
+func (s *State) watchAdminCommands(ctx context.Context, updates <-chan tmconfig.AdminCommandList) error {
+	var batch tmconfig.AdminCommandList
+	var wake <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case next, ok := <-updates:
+			if !ok {
+				return nil
+			}
+			batch = next
+		case <-wake:
+		}
+		due, err := s.processAdminCommands(ctx, batch)
+		if err != nil {
+			clog.Errorf(ctx, "Error running admin commands: %v", err)
+		}
+		wake = nil
+		if !due.IsZero() {
+			wake = time.After(time.Until(due))
+		} else {
+			batch = nil
+		}
+	}
+}
+
+// RunAdminCommands processes a complete snapshot and acknowledges valid removals.
 func (s *State) RunAdminCommands(l tmconfig.AdminCommandList) error {
+	_, err := s.processAdminCommands(s.backgroundCtx, l)
+	return err
+}
+
+func (s *State) processAdminCommands(ctx context.Context, l tmconfig.AdminCommandList) (time.Time, error) {
+	var due time.Time
+	s.adminMu.Lock()
+	defer s.adminMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return due, err
+	}
 	now := time.Now().UnixNano()
-	lri := atomic.LoadInt64(&s.lastAdminRun)
-	if !atomic.CompareAndSwapInt64(&s.lastAdminRun, lri, now) {
-		return nil
-	}
-	mostRecent := int64(0)
+	current := make(map[tmconfig.RemovalKey]bool, len(l))
 	var errs error
+	acknowledge := false
+	retired := 0
 	for _, cmd := range l {
-		if cmd.Timestamp > mostRecent {
-			mostRecent = cmd.Timestamp
+		key, valid := cmd.RemovalKey()
+		if !valid {
+			errs = errors.New("invalid or unsupported admin command")
+			continue
 		}
-		if cmd.Timestamp > lri {
-			errs = errors.Join(errs, s.runAdminCommand(cmd))
+		if _, duplicate := current[key]; duplicate {
+			continue
 		}
+		// Client timestamps are not a global ordering. A concurrent append may
+		// precede an already processed command on another client's clock.
+		processed, seen := s.adminSnapshot[key]
+		switch {
+		case processed:
+		case cmd.Timestamp > now:
+			if due.IsZero() || cmd.Timestamp < due.UnixNano() {
+				due = time.Unix(0, cmd.Timestamp)
+			}
+		case seen:
+			// A future timestamp cannot identify the intended generation. Retire
+			// the exact request once due, without acting on a replacement.
+			processed = true
+			retired++
+		default:
+			processed = true
+			s.removeAdminIntercept(cmd)
+		}
+		current[key] = processed
+		acknowledge = acknowledge || processed
 	}
-	if mostRecent > 0 {
-		// Delete all commands that are older than, or have the same age as, the most recent command found here.
-		// This operation reloads the configmap and may retain more recent entries.
-		errs = errors.Join(errs, tmconfig.ClearCommands(s.backgroundCtx, managerutil.GetEnv(s.backgroundCtx).ManagerNamespace, mostRecent))
+	if retired > 0 {
+		clog.Warnf(ctx, "Retiring %d future-dated removals without executing them; submit fresh requests", retired)
 	}
-	return errs
+	s.adminSnapshot = current
+	if acknowledge {
+		errs = errors.Join(errs, tmconfig.ClearProcessedCommands(ctx, managerutil.GetEnv(s.backgroundCtx).ManagerNamespace, current))
+	}
+	return due, errs
 }

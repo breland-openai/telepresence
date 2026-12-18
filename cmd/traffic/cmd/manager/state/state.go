@@ -121,8 +121,10 @@ type State struct {
 	interceptCounter           *prometheus.CounterVec
 	interceptActiveStatusGauge *prometheus.GaugeVec
 
-	// lastAdminRun is the timestamp when the RunAdminCommands was last executed.
-	lastAdminRun int64
+	// Only retain the previous snapshot. A false value quarantines a request
+	// first observed with a future timestamp until it leaves the queue.
+	adminMu       sync.Mutex
+	adminSnapshot map[tmconfig.RemovalKey]bool
 }
 
 func (s *State) ManagesNamespace(ctx context.Context, ns string) bool {
@@ -163,17 +165,7 @@ func NewState(ctx context.Context, g log.Group, adminCommandCh <-chan tmconfig.A
 	g.Go("expired-GC", s.runSessionGCLoop)
 	g.Go("node-agent-GC", s.reconcileNodeAgentJobsLoop)
 	g.Go("admin-commands", func(ctx context.Context) error {
-		for {
-			select {
-			case <-ctx.Done():
-				return nil
-			case al := <-adminCommandCh:
-				err := s.RunAdminCommands(al)
-				if err != nil {
-					clog.Errorf(ctx, "Error running admin commands: %v", err)
-				}
-			}
-		}
+		return s.watchAdminCommands(ctx, adminCommandCh)
 	})
 	return s
 }
