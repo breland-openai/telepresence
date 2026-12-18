@@ -69,6 +69,7 @@ type interceptReadiness struct {
 	generation   uint64
 	initialSync  chan struct{}
 	initialOnce  sync.Once
+	initialStage string
 }
 
 type interceptSnapshot struct {
@@ -80,10 +81,18 @@ type interceptReadinessStream[T any] struct {
 	grpc.ServerStreamingClient[T]
 	ctx       context.Context
 	readiness *interceptReadiness
+	received  bool
 }
 
 func (s *interceptReadinessStream[T]) Recv() (*T, error) {
+	if !s.received {
+		s.readiness.setInitialStage("waiting for first watch message")
+	}
 	value, err := s.ServerStreamingClient.Recv()
+	if !s.received && err == nil {
+		s.received = true
+		s.readiness.setInitialStage("applying first snapshot")
+	}
 	if err != nil && s.ctx.Err() == nil {
 		if readinessErr := s.readiness.setUnsynchronized(s.ctx); readinessErr != nil {
 			return nil, readinessErr
@@ -93,7 +102,13 @@ func (s *interceptReadinessStream[T]) Recv() (*T, error) {
 }
 
 func newInterceptReadiness() *interceptReadiness {
-	return &interceptReadiness{initialSync: make(chan struct{})}
+	return &interceptReadiness{initialSync: make(chan struct{}), initialStage: "opening intercept watch"}
+}
+
+func (r *interceptReadiness) setInitialStage(stage string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.initialStage = stage
 }
 
 func (r *interceptReadiness) currentGeneration() uint64 {
@@ -136,6 +151,7 @@ func (r *interceptReadiness) setUnsynchronized(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	r.initialStage = "opening intercept watch"
 	r.synchronized = false
 	r.generation++
 	if err := dos.Remove(ctx, readyFile); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -156,6 +172,7 @@ func (r *interceptReadiness) cancelIfUnsynchronized(cancel context.CancelFunc) b
 }
 
 func (r *interceptReadiness) awaitInitialSync(ctx context.Context, timeout time.Duration) error {
+	started := time.Now()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
@@ -165,11 +182,15 @@ func (r *interceptReadiness) awaitInitialSync(ctx context.Context, timeout time.
 	case <-ctx.Done():
 		return nil
 	case <-timer.C:
-		clog.Warnf(ctx, "traffic-agent has not synchronized its initial intercept snapshot within %s; continuing to wait", timeout)
+		r.mu.Lock()
+		stage := r.initialStage
+		r.mu.Unlock()
+		clog.Warnf(ctx, "traffic-agent has not synchronized its initial intercept snapshot within %s; continuing to wait (%s)", timeout, stage)
 	}
 
 	select {
 	case <-r.initialSync:
+		clog.Infof(ctx, "traffic-agent synchronized its initial intercept snapshot after %s", time.Since(started))
 		return nil
 	case <-ctx.Done():
 		return nil
