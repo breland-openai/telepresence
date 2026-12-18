@@ -240,7 +240,7 @@ func (s *session) RevokeIntercept(ctx context.Context, interceptID string) error
 		return errcat.User.New("revoking an intercept requires cluster access to the traffic-manager's ConfigMap, " +
 			"which this external connection does not have")
 	}
-	return tmconfig.AddCommand(s, k8s.GetManagerNamespace(ctx), tmconfig.AdminCommand{
+	return tmconfig.AddCommand(ctx, k8s.GetManagerNamespace(ctx), tmconfig.AdminCommand{
 		Name:      tmconfig.RemoveIntercept,
 		Args:      []string{interceptID},
 		Timestamp: time.Now().UnixNano(),

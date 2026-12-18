@@ -31,33 +31,30 @@ func UpdateConfig(ctx context.Context, cm *core.ConfigMap) (*core.ConfigMap, err
 	return api.ConfigMaps(cm.Namespace).Update(ctx, cm, meta.UpdateOptions{})
 }
 
-// AddCommand adds a command to the configmap.
-func AddCommand(ctx context.Context, namespace string, command AdminCommand) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		cm, err := ReadConfig(ctx, namespace)
-		if err != nil {
-			return err
-		}
-		data := []byte(cm.Data[AdminCommandsFileName])
-		commands := make(AdminCommandList, 0, 1+len(data))
-		if len(data) > 0 {
-			err = commands.UnmarshalYAML(data)
-			if err != nil {
-				return err
-			}
-		}
-		commands = append(commands, command)
-		data, err = commands.MarshalYAML()
-		if err != nil {
-			return err
-		}
-		if cm.Data == nil {
-			cm.Data = make(map[string]string)
-		}
-		cm.Data[AdminCommandsFileName] = string(data)
-		_, err = UpdateConfig(ctx, cm)
+func appendCommand(ctx context.Context, namespace string, command AdminCommand) error {
+	cm, err := ReadConfig(ctx, namespace)
+	if err != nil {
 		return err
-	})
+	}
+	data := []byte(cm.Data[AdminCommandsFileName])
+	commands := make(AdminCommandList, 0, 1)
+	if len(data) > 0 {
+		err = commands.UnmarshalYAML(data)
+		if err != nil {
+			return err
+		}
+	}
+	commands = append(commands, command)
+	data, err = commands.MarshalYAML()
+	if err != nil {
+		return err
+	}
+	if cm.Data == nil {
+		cm.Data = make(map[string]string)
+	}
+	cm.Data[AdminCommandsFileName] = string(data)
+	_, err = UpdateConfig(ctx, cm)
+	return err
 }
 
 // ClearCommands removes all commands older than, or equal to, the given time.
