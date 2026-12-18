@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"os"
 	"sync"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	"github.com/telepresenceio/clog"
 	"github.com/telepresenceio/clog/testutil"
 	rpc "github.com/telepresenceio/telepresence/rpc/v2/manager"
 	"github.com/telepresenceio/telepresence/v2/cmd/traffic/cmd/manager/quictunnel"
@@ -854,4 +857,52 @@ func TestTalkToManager_RefreshesQuicCertAfterManagerRestart(t *testing.T) {
 	require.Eventually(t, func() bool { return verifies(ca2) }, 5*time.Second, 10*time.Millisecond,
 		"agent must fetch the new manager's CA after ReconnectAgent")
 	require.GreaterOrEqual(t, mgr.reconnects(), 1)
+}
+
+// A fake clock lets the warning fire at each watch boundary independently.
+func TestInitialSyncDiagnostic(t *testing.T) {
+	for _, stage := range []string{"opening intercept watch", "waiting for first watch message", "applying first snapshot"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				ctx, cancel := context.WithCancel(clog.WithLogger(interceptReadinessContext(t), slog.New(slog.NewTextHandler(&logs, nil))))
+				defer cancel()
+				r := newInterceptReadiness()
+				stream := newFakeInterceptReadinessStream[rpc.InterceptInfoDelta](ctx)
+				open, apply := make(chan struct{}), make(chan struct{})
+				manager := &interceptReadinessManager{delta: func(context.Context) (grpc.ServerStreamingClient[rpc.InterceptInfoDelta], error) {
+					<-open
+					return stream, nil
+				}}
+				state := &interceptReadinessState{handle: func(context.Context, []*rpc.InterceptInfo) []*rpc.ReviewInterceptRequest { <-apply; return nil }}
+				snapshots := make(chan interceptSnapshot, 1)
+				go func() {
+					_ = interceptWatchLoop(ctx, manager, &rpc.SessionInfo{}, &rpc.AgentInfo{}, snapshots, time.Millisecond, r, func() {})
+				}()
+				go func() { _ = handleInterceptLoop(ctx, manager, &rpc.SessionInfo{}, snapshots, state, r) }()
+				go func() { _ = r.awaitInitialSync(ctx, time.Second) }()
+				if stage != "opening intercept watch" {
+					close(open)
+				}
+				if stage == "applying first snapshot" {
+					stream.values <- &rpc.InterceptInfoDelta{}
+				}
+				synctest.Wait()
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				require.Contains(t, logs.String(), "continuing to wait ("+stage+")")
+				require.False(t, readinessMarkerExists(ctx))
+				if stage == "opening intercept watch" {
+					close(open)
+				}
+				if stage != "applying first snapshot" {
+					stream.values <- &rpc.InterceptInfoDelta{}
+				}
+				close(apply)
+				synctest.Wait()
+				require.True(t, readinessMarkerExists(ctx))
+				require.Contains(t, logs.String(), "synchronized its initial intercept snapshot after 2s")
+			})
+		})
+	}
 }
