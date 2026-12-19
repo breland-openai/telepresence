@@ -1935,6 +1935,24 @@ func workloadPodNames(ctx context.Context, name, namespace string) ([]string, er
 	return names, nil
 }
 
+// AbortIntercept rolls back a failed creation without touching a replacement.
+func (s *service) AbortIntercept(ctx context.Context, req *rpc.AbortInterceptRequest) (*empty.Empty, error) {
+	ctx, client, err := s.ownedClientSession(ctx, req.GetSession())
+	if err != nil {
+		return nil, err
+	}
+	name := req.GetName()
+	sessionID := string(managerutil.GetSessionID(ctx))
+	removed, err := s.state.AbortIntercept(sessionID, name, req.GetGeneration())
+	if err != nil {
+		return nil, err
+	}
+	if _, replaced := s.state.GetIntercept(sessionID + ":" + name); removed && !replaced {
+		SetGauge(ctx, s.state.GetInterceptActiveStatus(), client.Name, client.InstallId, &name, 0)
+	}
+	return &empty.Empty{}, nil
+}
+
 // RemoveIntercept lets a client remove an intercept.
 func (s *service) RemoveIntercept(ctx context.Context, riReq *rpc.RemoveInterceptRequest2) (*empty.Empty, error) {
 	name := riReq.Name

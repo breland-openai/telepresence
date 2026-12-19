@@ -75,6 +75,7 @@ var callClasses = map[string]callEntry{
 	"PrepareIntercept":                {classRequestReviewed, "reviews the intercept"},
 	"CreateIntercept":                 {classRequestReviewed, "reviews the intercept"},
 	"StreamLogs":                      {classRequestReviewed, "reviews each namespace it reads logs from"},
+	"AbortIntercept":                  {classOpen, "rolls back a creation in the caller's own session"},
 	"RemoveIntercept":                 {classOpen, "removes an intercept of the caller's own session"},
 	"ReleaseAgent":                    {classOpen, "releases a claim held by the caller's own session"},
 	"WatchIntercepts":                 {classOpen, "shows only the caller's own intercepts"},

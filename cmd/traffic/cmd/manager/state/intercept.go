@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/puzpuzpuz/xsync/v4"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -1034,16 +1035,13 @@ func (s *State) AddIntercept(ctx context.Context, cir *rpc.CreateInterceptReques
 
 		pmInterceptID := fmt.Sprintf("%s:%s", sessionID, pmSpec.Name)
 		// Publication of the parent commits the request and its pod ports.
-		_, err = s.addIntercept(context.WithoutCancel(ctx), pmInterceptID, pmCir, nil)
+		child, err := s.addIntercept(context.WithoutCancel(ctx), pmInterceptID, pmCir, nil)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		// Add finalizer to the interceptState of the parent intercept.
-		is.addFinalizer(func(_ context.Context, _ *rpc.InterceptInfo) error {
-			s.intercepts.LoadAndDelete(pmInterceptID)
-			return nil
-		})
+		is.addFinalizer(s.childFinalizer(child))
 	}
 	if !spec.NodeAgent {
 		// A node-agent intercept never injects a sidecar or modifies the
@@ -1159,10 +1157,50 @@ func (s *State) NewInterceptInfo(interceptID string, ciReq *rpc.CreateInterceptR
 			Disposition:   rpc.InterceptDispositionType_WAITING,
 			Message:       "Waiting for Agent approval",
 			Id:            interceptID,
+			Generation:    uuid.NewString(),
 			ClientSession: ciReq.Session,
 			ModifiedAt:    timestamppb.Now(),
 		},
 	}
+}
+
+// A pod-port name can also be reused while the old parent is finalizing.
+func (s *State) childFinalizer(child *Intercept) InterceptFinalizer {
+	owner, name, generation := child.ClientSession.SessionId, child.Spec.Name, child.Generation
+	return func(context.Context, *rpc.InterceptInfo) error {
+		_, err := s.AbortIntercept(owner, name, generation)
+		if status.Code(err) == codes.FailedPrecondition {
+			return nil // A replacement owns the name.
+		}
+		return err
+	}
+}
+
+// AbortIntercept removes only the acknowledged generation. A launch can
+// finish agent approval while the client is still waiting for its watch.
+func (s *State) AbortIntercept(sessionID, name, generation string) (bool, error) {
+	if sessionID == "" || name == "" || generation == "" {
+		return false, status.Error(codes.InvalidArgument, "session, name and generation are required")
+	}
+	id := sessionID + ":" + name
+	var removed *Intercept
+	var err error
+	s.intercepts.Compute(id, func(cur *Intercept, loaded bool) (*Intercept, xsync.ComputeOp) {
+		if !loaded {
+			return nil, xsync.CancelOp
+		}
+		if cur.Id != id || cur.GetClientSession().GetSessionId() != sessionID ||
+			cur.GetSpec().GetName() != name || cur.Generation != generation {
+			err = status.Error(codes.FailedPrecondition, "intercept generation changed")
+			return cur, xsync.CancelOp
+		}
+		removed = cur
+		return nil, xsync.DeleteOp
+	})
+	if removed != nil {
+		removed.terminate(s.backgroundCtx)
+	}
+	return removed != nil, err
 }
 
 func (s *State) AddInterceptFinalizer(interceptID string, finalizer InterceptFinalizer) error {
