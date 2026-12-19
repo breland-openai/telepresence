@@ -482,10 +482,10 @@ type ipWaitKey struct {
 }
 
 func agentPodKey(ai *manager.AgentPodInfo) string {
-	name := ai.PodName + "." + ai.Namespace
 	if ai.PodId != "" {
-		return name + "/uid:" + ai.PodId
+		return podUIDKey(ai.PodName, ai.Namespace, ai.PodId)
 	}
+	name := ai.PodName + "." + ai.Namespace
 	if ip, ok := agentPodIP(ai); ok {
 		return name + "/ip:" + ip.String()
 	}
@@ -512,6 +512,9 @@ type clients struct {
 	// removes their live clients. Guarded by snapshotMu.
 	snapshotMu sync.RWMutex
 	snapshot   map[string]*manager.AgentPodInfo
+	// Missing pods can outlive a failed connection in the watch snapshot.
+	// Guarded by snapshotMu and pruned with the snapshot.
+	missingUntil map[string]time.Time
 
 	// deltaMu guards deltaSnapshot, the snapshot map maintained by ApplyPodsDelta.
 	// Separate from snapshotMu (and from the self-watch mode's local snapMap in
@@ -1217,6 +1220,11 @@ func (s *clients) updateClients(ais []*manager.AgentPodInfo) error {
 	// exists here until the watch reports it gone.
 	s.snapshotMu.Lock()
 	s.snapshot = aim
+	for key := range s.missingUntil {
+		if aim[key] == nil {
+			delete(s.missingUntil, key)
+		}
+	}
 	s.snapshotMu.Unlock()
 
 	// changed is set when the membership of the watched agent set changes, so the DNS cache can be
