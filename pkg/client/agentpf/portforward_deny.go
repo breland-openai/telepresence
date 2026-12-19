@@ -5,10 +5,13 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	"github.com/telepresenceio/clog"
+	"github.com/telepresenceio/telepresence/v2/pkg/client/portforward"
 )
 
 // errNoDirectAccess is the cached connection error when a dial fails for a pod
@@ -31,13 +34,32 @@ type podKey struct {
 func wrapPortForwardDialer(
 	owner *clients, pod podKey, dial func(ctx context.Context, address string) (net.Conn, error),
 ) func(ctx context.Context, address string) (net.Conn, error) {
+	key := podUIDKey(pod.name, pod.namespace, pod.uid)
 	return func(ctx context.Context, address string) (net.Conn, error) {
 		if owner.isPortForwardDenied(pod) {
 			return nil, errNoDirectAccess
 		}
+		if pod.uid != "" {
+			owner.snapshotMu.RLock()
+			until := owner.missingUntil[key]
+			owner.snapshotMu.RUnlock()
+			if time.Now().Before(until) {
+				return nil, errPodMissing
+			}
+		}
 		conn, err := dial(ctx, address)
+		var missing *portforward.MissingPodError
 		if err != nil && isPortForwardForbidden(err) {
 			owner.markPortForwardDenied(pod)
+		} else if pod.uid != "" && ctx.Err() == nil && errors.As(err, &missing) {
+			owner.snapshotMu.Lock()
+			if owner.snapshot[key] != nil {
+				if owner.missingUntil == nil {
+					owner.missingUntil = make(map[string]time.Time)
+				}
+				owner.missingUntil[key] = time.Now().Add(wait.Jitter(15*time.Second, 1))
+			}
+			owner.snapshotMu.Unlock()
 		}
 		return conn, err
 	}
@@ -85,3 +107,7 @@ func (s *clients) isPortForwardDenied(pod podKey) bool {
 	s.portForwardDeniedMu.Unlock()
 	return denied
 }
+
+var errPodMissing = errors.New("waiting to retry port-forward to missing agent pod")
+
+func podUIDKey(name, namespace, uid string) string { return name + "." + namespace + "/uid:" + uid }
