@@ -80,6 +80,7 @@ type Map[K comparable, V any] struct {
 	*xsync.Map[K, V]
 	snapLock    sync.Mutex
 	notifyLock  sync.Mutex
+	pending     atomic.Bool
 	snapshot    map[K]V
 	equal       func(V, V) bool
 	subscribers *xsync.Map[uuid.UUID, *subscription[K, V]]
@@ -202,7 +203,7 @@ func (m *Map[K, V]) Compute(key K, f func(V, bool) (V, xsync.ComputeOp)) (V, boo
 		return fv, op
 	})
 	if modified {
-		m.notifier.Reset(m.notifyDelay)
+		m.scheduleNotify()
 	}
 	return actual, ok
 }
@@ -333,7 +334,15 @@ func (m *Map[K, V]) Renotify(key K) {
 	}
 	m.snapshot = snapshot
 	m.snapLock.Unlock()
-	m.notifier.Reset(m.notifyDelay)
+	m.scheduleNotify()
+}
+
+// Start a batch on its first change. Resetting on every change would require
+// a quiet interval before any subscriber could make progress.
+func (m *Map[K, V]) scheduleNotify() {
+	if m.pending.CompareAndSwap(false, true) {
+		m.notifier.Reset(m.notifyDelay)
+	}
 }
 
 // notify sends the changes since the previous notify to all subscribers. Calls are serialized so that
@@ -341,6 +350,9 @@ func (m *Map[K, V]) Renotify(key K) {
 func (m *Map[K, V]) notify() {
 	m.notifyLock.Lock()
 	defer m.notifyLock.Unlock()
+	// Coalesce writes while waiting for the previous delivery. Writes during
+	// this snapshot or its delivery must be able to schedule the next batch.
+	m.pending.Store(false)
 
 	m.snapLock.Lock()
 	delta := m.makeDeltaLocked()
