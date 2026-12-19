@@ -69,6 +69,7 @@ const (
 	Manager_ReportMetrics_FullMethodName                   = "/telepresence.manager.Manager/ReportMetrics"
 	Manager_UninstallAgents_FullMethodName                 = "/telepresence.manager.Manager/UninstallAgents"
 	Manager_WatchInterceptRoutes_FullMethodName            = "/telepresence.manager.Manager/WatchInterceptRoutes"
+	Manager_AbortIntercept_FullMethodName                  = "/telepresence.manager.Manager/AbortIntercept"
 )
 
 // ManagerClient is the client API for Manager service.
@@ -237,6 +238,8 @@ type ManagerClient interface {
 	// closes normally after five minutes; the observer must reconnect. A change
 	// of manager_instance_id indicates that routes may still be recovering.
 	WatchInterceptRoutes(ctx context.Context, in *WatchInterceptRoutesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[InterceptRouteSnapshot], error)
+	// AbortIntercept rolls back only the creation acknowledged to this client.
+	AbortIntercept(ctx context.Context, in *AbortInterceptRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 }
 
 type managerClient struct {
@@ -835,6 +838,16 @@ func (c *managerClient) WatchInterceptRoutes(ctx context.Context, in *WatchInter
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Manager_WatchInterceptRoutesClient = grpc.ServerStreamingClient[InterceptRouteSnapshot]
 
+func (c *managerClient) AbortIntercept(ctx context.Context, in *AbortInterceptRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, Manager_AbortIntercept_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ManagerServer is the server API for Manager service.
 // All implementations must embed UnimplementedManagerServer
 // for forward compatibility.
@@ -1001,6 +1014,8 @@ type ManagerServer interface {
 	// closes normally after five minutes; the observer must reconnect. A change
 	// of manager_instance_id indicates that routes may still be recovering.
 	WatchInterceptRoutes(*WatchInterceptRoutesRequest, grpc.ServerStreamingServer[InterceptRouteSnapshot]) error
+	// AbortIntercept rolls back only the creation acknowledged to this client.
+	AbortIntercept(context.Context, *AbortInterceptRequest) (*emptypb.Empty, error)
 	mustEmbedUnimplementedManagerServer()
 }
 
@@ -1145,6 +1160,9 @@ func (UnimplementedManagerServer) UninstallAgents(context.Context, *UninstallAge
 }
 func (UnimplementedManagerServer) WatchInterceptRoutes(*WatchInterceptRoutesRequest, grpc.ServerStreamingServer[InterceptRouteSnapshot]) error {
 	return status.Error(codes.Unimplemented, "method WatchInterceptRoutes not implemented")
+}
+func (UnimplementedManagerServer) AbortIntercept(context.Context, *AbortInterceptRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method AbortIntercept not implemented")
 }
 func (UnimplementedManagerServer) mustEmbedUnimplementedManagerServer() {}
 func (UnimplementedManagerServer) testEmbeddedByValue()                 {}
@@ -1861,6 +1879,24 @@ func _Manager_WatchInterceptRoutes_Handler(srv interface{}, stream grpc.ServerSt
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Manager_WatchInterceptRoutesServer = grpc.ServerStreamingServer[InterceptRouteSnapshot]
 
+func _Manager_AbortIntercept_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AbortInterceptRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ManagerServer).AbortIntercept(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Manager_AbortIntercept_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ManagerServer).AbortIntercept(ctx, req.(*AbortInterceptRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Manager_ServiceDesc is the grpc.ServiceDesc for Manager service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1983,6 +2019,10 @@ var Manager_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UninstallAgents",
 			Handler:    _Manager_UninstallAgents_Handler,
+		},
+		{
+			MethodName: "AbortIntercept",
+			Handler:    _Manager_AbortIntercept_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

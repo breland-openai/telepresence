@@ -95,3 +95,44 @@ func TestGetIntercept_RequiresOwnedSession(t *testing.T) {
 	req.Error(err)
 	req.NotEqual(codes.NotFound, status.Code(err))
 }
+
+func TestAbortInterceptRequiresOwnedSession(t *testing.T) {
+	clientfeaturestesting.SetFeatureDuringTest(t, clientfeatures.WatchListClient, false)
+	ctx := testutil.NewContext(t, true)
+	req := require.New(t)
+
+	_, mgr, sctx := getTestClientConnAndService(ctx, t, nil, func(e *managerutil.Env) {
+		e.AuthenticationMode = auth.ModePermissive
+	})
+	clients := testdata.GetTestClients(t)
+	actx := auth.WithPrincipal(sctx, &auth.Principal{Username: "alice", UID: "alice-uid"})
+	bctx := auth.WithPrincipal(sctx, &auth.Principal{Username: "bob", UID: "bob-uid"})
+	bobSess, err := mgr.ArriveAsClient(bctx, clients["bob"])
+	req.NoError(err)
+
+	bobIntercept := &rpc.InterceptInfo{
+		Id: bobSess.SessionId + ":bob-intercept",
+		Spec: &rpc.InterceptSpec{
+			Name:      "bob-intercept",
+			Client:    clients["bob"].Name,
+			Agent:     "hello",
+			Namespace: "default",
+			Mechanism: "tcp",
+		},
+		Generation:    "generation",
+		Disposition:   rpc.InterceptDispositionType_WAITING,
+		ClientSession: bobSess,
+		Environment:   map[string]string{"SECRET": "value"},
+	}
+	req.NoError(mgr.State().RestoreIntercepts(sctx, []*rpc.InterceptInfo{bobIntercept}, time.Now()))
+
+	request := &rpc.AbortInterceptRequest{Session: bobSess, Name: "bob-intercept", Generation: bobIntercept.Generation}
+	_, err = mgr.AbortIntercept(actx, request)
+	req.Error(err)
+	_, err = mgr.GetIntercept(bctx, &rpc.GetInterceptRequest{Session: bobSess, Name: request.Name})
+	req.NoError(err)
+	_, err = mgr.AbortIntercept(bctx, request)
+	req.NoError(err)
+	_, err = mgr.GetIntercept(bctx, &rpc.GetInterceptRequest{Session: bobSess, Name: request.Name})
+	req.Equal(codes.NotFound, status.Code(err))
+}

@@ -352,6 +352,9 @@ message InterceptInfo {
   // server-side integrations can configure every participating workload.
   repeated InterceptWorkload service_workloads = 23;
 
+  // Manager-assigned identity of this creation, stable across agent reviews.
+  string generation = 24;
+
   reserved 7; // was preview_domain
 
   reserved 9; // was PreviewSpec preview_spec
@@ -1371,4 +1374,13 @@ service Manager {
   // closes normally after five minutes; the observer must reconnect. A change
   // of manager_instance_id indicates that routes may still be recovering.
   rpc WatchInterceptRoutes(WatchInterceptRoutesRequest) returns (stream InterceptRouteSnapshot);
+
+  // AbortIntercept rolls back only the creation acknowledged to this client.
+  rpc AbortIntercept(AbortInterceptRequest) returns (google.protobuf.Empty);
+}
+
+message AbortInterceptRequest {
+  SessionInfo session = 1;
+  string name = 2;
+  string generation = 3;
 }

@@ -1214,8 +1214,10 @@ type InterceptInfo struct {
 	// This is populated by the manager for Service-scoped intercepts so
 	// server-side integrations can configure every participating workload.
 	ServiceWorkloads []*InterceptWorkload `protobuf:"bytes,23,rep,name=service_workloads,json=serviceWorkloads,proto3" json:"service_workloads,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Manager-assigned identity of this creation, stable across agent reviews.
+	Generation    string `protobuf:"bytes,24,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *InterceptInfo) Reset() {
@@ -1365,6 +1367,13 @@ func (x *InterceptInfo) GetServiceWorkloads() []*InterceptWorkload {
 		return x.ServiceWorkloads
 	}
 	return nil
+}
+
+func (x *InterceptInfo) GetGeneration() string {
+	if x != nil {
+		return x.Generation
+	}
+	return ""
 }
 
 type ReconnectAgentRequest struct {
@@ -5808,6 +5817,66 @@ func (x *InterceptRouteSnapshot) GetManagerInstanceId() string {
 	return ""
 }
 
+type AbortInterceptRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       *SessionInfo           `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Generation    string                 `protobuf:"bytes,3,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AbortInterceptRequest) Reset() {
+	*x = AbortInterceptRequest{}
+	mi := &file_manager_manager_proto_msgTypes[72]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AbortInterceptRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AbortInterceptRequest) ProtoMessage() {}
+
+func (x *AbortInterceptRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_manager_manager_proto_msgTypes[72]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AbortInterceptRequest.ProtoReflect.Descriptor instead.
+func (*AbortInterceptRequest) Descriptor() ([]byte, []int) {
+	return file_manager_manager_proto_rawDescGZIP(), []int{72}
+}
+
+func (x *AbortInterceptRequest) GetSession() *SessionInfo {
+	if x != nil {
+		return x.Session
+	}
+	return nil
+}
+
+func (x *AbortInterceptRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AbortInterceptRequest) GetGeneration() string {
+	if x != nil {
+		return x.Generation
+	}
+	return ""
+}
+
 // "Mechanisms" are the ways that an Agent can decide handle
 // incoming requests, and decide whether to send them to the
 // in-cluster service, or whether to intercept them.  The "tcp"
@@ -5830,7 +5899,7 @@ type AgentInfo_Mechanism struct {
 
 func (x *AgentInfo_Mechanism) Reset() {
 	*x = AgentInfo_Mechanism{}
-	mi := &file_manager_manager_proto_msgTypes[72]
+	mi := &file_manager_manager_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5842,7 +5911,7 @@ func (x *AgentInfo_Mechanism) String() string {
 func (*AgentInfo_Mechanism) ProtoMessage() {}
 
 func (x *AgentInfo_Mechanism) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_manager_proto_msgTypes[72]
+	mi := &file_manager_manager_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5893,7 +5962,7 @@ type AgentInfo_ContainerInfo struct {
 
 func (x *AgentInfo_ContainerInfo) Reset() {
 	*x = AgentInfo_ContainerInfo{}
-	mi := &file_manager_manager_proto_msgTypes[73]
+	mi := &file_manager_manager_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5905,7 +5974,7 @@ func (x *AgentInfo_ContainerInfo) String() string {
 func (*AgentInfo_ContainerInfo) ProtoMessage() {}
 
 func (x *AgentInfo_ContainerInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_manager_proto_msgTypes[73]
+	mi := &file_manager_manager_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5964,7 +6033,7 @@ type AgentInfo_InterceptTarget struct {
 
 func (x *AgentInfo_InterceptTarget) Reset() {
 	*x = AgentInfo_InterceptTarget{}
-	mi := &file_manager_manager_proto_msgTypes[75]
+	mi := &file_manager_manager_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5976,7 +6045,7 @@ func (x *AgentInfo_InterceptTarget) String() string {
 func (*AgentInfo_InterceptTarget) ProtoMessage() {}
 
 func (x *AgentInfo_InterceptTarget) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_manager_proto_msgTypes[75]
+	mi := &file_manager_manager_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6051,7 +6120,7 @@ type WorkloadInfo_Intercept struct {
 
 func (x *WorkloadInfo_Intercept) Reset() {
 	*x = WorkloadInfo_Intercept{}
-	mi := &file_manager_manager_proto_msgTypes[87]
+	mi := &file_manager_manager_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6063,7 +6132,7 @@ func (x *WorkloadInfo_Intercept) String() string {
 func (*WorkloadInfo_Intercept) ProtoMessage() {}
 
 func (x *WorkloadInfo_Intercept) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_manager_proto_msgTypes[87]
+	mi := &file_manager_manager_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6205,7 +6274,7 @@ const file_manager_manager_proto_rawDesc = "" +
 	"\x11InterceptWorkload\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12#\n" +
 	"\rworkload_kind\x18\x02 \x01(\tR\fworkloadKind\x12#\n" +
-	"\rworkload_name\x18\x03 \x01(\tR\fworkloadName\"\xdf\a\n" +
+	"\rworkload_name\x18\x03 \x01(\tR\fworkloadName\"\xff\a\n" +
 	"\rInterceptInfo\x127\n" +
 	"\x04spec\x18\x01 \x01(\v2#.telepresence.manager.InterceptSpecR\x04spec\x12\x0e\n" +
 	"\x02id\x18\x05 \x01(\tR\x02id\x12H\n" +
@@ -6226,7 +6295,10 @@ const file_manager_manager_proto_rawDesc = "" +
 	"\x06mounts\x18\x16 \x03(\v2/.telepresence.manager.InterceptInfo.MountsEntryR\x06mounts\x12;\n" +
 	"\vmodified_at\x18\x15 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"modifiedAt\x12T\n" +
-	"\x11service_workloads\x18\x17 \x03(\v2'.telepresence.manager.InterceptWorkloadR\x10serviceWorkloads\x1a>\n" +
+	"\x11service_workloads\x18\x17 \x03(\v2'.telepresence.manager.InterceptWorkloadR\x10serviceWorkloads\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x18 \x01(\tR\n" +
+	"generation\x1a>\n" +
 	"\x10EnvironmentEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a9\n" +
@@ -6617,7 +6689,13 @@ const file_manager_manager_proto_rawDesc = "" +
 	"namespaces\"\x86\x01\n" +
 	"\x16InterceptRouteSnapshot\x12<\n" +
 	"\x06routes\x18\x01 \x03(\v2$.telepresence.manager.InterceptRouteR\x06routes\x12.\n" +
-	"\x13manager_instance_id\x18\x02 \x01(\tR\x11managerInstanceId*\xad\x01\n" +
+	"\x13manager_instance_id\x18\x02 \x01(\tR\x11managerInstanceId\"\x88\x01\n" +
+	"\x15AbortInterceptRequest\x12;\n" +
+	"\asession\x18\x01 \x01(\v2!.telepresence.manager.SessionInfoR\asession\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x03 \x01(\tR\n" +
+	"generation*\xad\x01\n" +
 	"\x18InterceptDispositionType\x12\x0f\n" +
 	"\vUNSPECIFIED\x10\x00\x12\n" +
 	"\n" +
@@ -6629,7 +6707,7 @@ const file_manager_manager_proto_rawDesc = "" +
 	"\fNO_MECHANISM\x10\x05\x12\f\n" +
 	"\bNO_PORTS\x10\x06\x12\x0f\n" +
 	"\vAGENT_ERROR\x10\a\x12\f\n" +
-	"\bBAD_ARGS\x10\b2\x83!\n" +
+	"\bBAD_ARGS\x10\b2\xda!\n" +
 	"\aManager\x12E\n" +
 	"\aVersion\x12\x16.google.protobuf.Empty\x1a\".telepresence.manager.VersionInfo2\x12O\n" +
 	"\x10GetAgentImageFQN\x12\x16.google.protobuf.Empty\x1a#.telepresence.manager.AgentImageFQN\x12e\n" +
@@ -6676,7 +6754,8 @@ const file_manager_manager_proto_rawDesc = "" +
 	"\x11WatchQuicBackends\x12\x16.google.protobuf.Empty\x1a).telepresence.manager.QuicBackendSnapshot0\x01\x12L\n" +
 	"\rReportMetrics\x12#.telepresence.manager.TunnelMetrics\x1a\x16.google.protobuf.Empty\x12W\n" +
 	"\x0fUninstallAgents\x12,.telepresence.manager.UninstallAgentsRequest\x1a\x16.google.protobuf.Empty\x12y\n" +
-	"\x14WatchInterceptRoutes\x121.telepresence.manager.WatchInterceptRoutesRequest\x1a,.telepresence.manager.InterceptRouteSnapshot0\x01B7Z5github.com/telepresenceio/telepresence/rpc/v2/managerb\x06proto3"
+	"\x14WatchInterceptRoutes\x121.telepresence.manager.WatchInterceptRoutesRequest\x1a,.telepresence.manager.InterceptRouteSnapshot0\x01\x12U\n" +
+	"\x0eAbortIntercept\x12+.telepresence.manager.AbortInterceptRequest\x1a\x16.google.protobuf.EmptyB7Z5github.com/telepresenceio/telepresence/rpc/v2/managerb\x06proto3"
 
 var (
 	file_manager_manager_proto_rawDescOnce sync.Once
@@ -6691,7 +6770,7 @@ func file_manager_manager_proto_rawDescGZIP() []byte {
 }
 
 var file_manager_manager_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
-var file_manager_manager_proto_msgTypes = make([]protoimpl.MessageInfo, 89)
+var file_manager_manager_proto_msgTypes = make([]protoimpl.MessageInfo, 90)
 var file_manager_manager_proto_goTypes = []any{
 	(InterceptDispositionType)(0),             // 0: telepresence.manager.InterceptDispositionType
 	(AuthorizeSessionAccessResponse_Level)(0), // 1: telepresence.manager.AuthorizeSessionAccessResponse.Level
@@ -6772,39 +6851,40 @@ var file_manager_manager_proto_goTypes = []any{
 	(*InterceptRoute)(nil),                    // 76: telepresence.manager.InterceptRoute
 	(*WatchInterceptRoutesRequest)(nil),       // 77: telepresence.manager.WatchInterceptRoutesRequest
 	(*InterceptRouteSnapshot)(nil),            // 78: telepresence.manager.InterceptRouteSnapshot
-	(*AgentInfo_Mechanism)(nil),               // 79: telepresence.manager.AgentInfo.Mechanism
-	(*AgentInfo_ContainerInfo)(nil),           // 80: telepresence.manager.AgentInfo.ContainerInfo
-	nil,                                       // 81: telepresence.manager.AgentInfo.ContainersEntry
-	(*AgentInfo_InterceptTarget)(nil),         // 82: telepresence.manager.AgentInfo.InterceptTarget
-	nil,                                       // 83: telepresence.manager.AgentInfo.ContainerInfo.EnvironmentEntry
-	nil,                                       // 84: telepresence.manager.AgentInfo.ContainerInfo.MountsEntry
-	nil,                                       // 85: telepresence.manager.InterceptSpec.HeaderFiltersEntry
-	nil,                                       // 86: telepresence.manager.InterceptSpec.MetadataEntry
-	nil,                                       // 87: telepresence.manager.InterceptInfo.EnvironmentEntry
-	nil,                                       // 88: telepresence.manager.InterceptInfo.MountsEntry
-	nil,                                       // 89: telepresence.manager.AgentInfoDelta.UpsertsEntry
-	nil,                                       // 90: telepresence.manager.InterceptInfoDelta.UpsertsEntry
-	nil,                                       // 91: telepresence.manager.ReviewInterceptRequest.EnvironmentEntry
-	nil,                                       // 92: telepresence.manager.ReviewInterceptRequest.MountsEntry
-	nil,                                       // 93: telepresence.manager.AgentPodInfoDelta.UpsertsEntry
-	(*WorkloadInfo_Intercept)(nil),            // 94: telepresence.manager.WorkloadInfo.Intercept
-	nil,                                       // 95: telepresence.manager.InterceptRoute.HeaderFiltersEntry
-	(*timestamppb.Timestamp)(nil),             // 96: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),               // 97: google.protobuf.Duration
-	(*emptypb.Empty)(nil),                     // 98: google.protobuf.Empty
+	(*AbortInterceptRequest)(nil),             // 79: telepresence.manager.AbortInterceptRequest
+	(*AgentInfo_Mechanism)(nil),               // 80: telepresence.manager.AgentInfo.Mechanism
+	(*AgentInfo_ContainerInfo)(nil),           // 81: telepresence.manager.AgentInfo.ContainerInfo
+	nil,                                       // 82: telepresence.manager.AgentInfo.ContainersEntry
+	(*AgentInfo_InterceptTarget)(nil),         // 83: telepresence.manager.AgentInfo.InterceptTarget
+	nil,                                       // 84: telepresence.manager.AgentInfo.ContainerInfo.EnvironmentEntry
+	nil,                                       // 85: telepresence.manager.AgentInfo.ContainerInfo.MountsEntry
+	nil,                                       // 86: telepresence.manager.InterceptSpec.HeaderFiltersEntry
+	nil,                                       // 87: telepresence.manager.InterceptSpec.MetadataEntry
+	nil,                                       // 88: telepresence.manager.InterceptInfo.EnvironmentEntry
+	nil,                                       // 89: telepresence.manager.InterceptInfo.MountsEntry
+	nil,                                       // 90: telepresence.manager.AgentInfoDelta.UpsertsEntry
+	nil,                                       // 91: telepresence.manager.InterceptInfoDelta.UpsertsEntry
+	nil,                                       // 92: telepresence.manager.ReviewInterceptRequest.EnvironmentEntry
+	nil,                                       // 93: telepresence.manager.ReviewInterceptRequest.MountsEntry
+	nil,                                       // 94: telepresence.manager.AgentPodInfoDelta.UpsertsEntry
+	(*WorkloadInfo_Intercept)(nil),            // 95: telepresence.manager.WorkloadInfo.Intercept
+	nil,                                       // 96: telepresence.manager.InterceptRoute.HeaderFiltersEntry
+	(*timestamppb.Timestamp)(nil),             // 97: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),               // 98: google.protobuf.Duration
+	(*emptypb.Empty)(nil),                     // 99: google.protobuf.Empty
 }
 var file_manager_manager_proto_depIdxs = []int32{
-	79,  // 0: telepresence.manager.AgentInfo.mechanisms:type_name -> telepresence.manager.AgentInfo.Mechanism
-	81,  // 1: telepresence.manager.AgentInfo.containers:type_name -> telepresence.manager.AgentInfo.ContainersEntry
-	82,  // 2: telepresence.manager.AgentInfo.intercept_targets:type_name -> telepresence.manager.AgentInfo.InterceptTarget
-	85,  // 3: telepresence.manager.InterceptSpec.header_filters:type_name -> telepresence.manager.InterceptSpec.HeaderFiltersEntry
-	86,  // 4: telepresence.manager.InterceptSpec.metadata:type_name -> telepresence.manager.InterceptSpec.MetadataEntry
+	80,  // 0: telepresence.manager.AgentInfo.mechanisms:type_name -> telepresence.manager.AgentInfo.Mechanism
+	82,  // 1: telepresence.manager.AgentInfo.containers:type_name -> telepresence.manager.AgentInfo.ContainersEntry
+	83,  // 2: telepresence.manager.AgentInfo.intercept_targets:type_name -> telepresence.manager.AgentInfo.InterceptTarget
+	86,  // 3: telepresence.manager.InterceptSpec.header_filters:type_name -> telepresence.manager.InterceptSpec.HeaderFiltersEntry
+	87,  // 4: telepresence.manager.InterceptSpec.metadata:type_name -> telepresence.manager.InterceptSpec.MetadataEntry
 	10,  // 5: telepresence.manager.InterceptInfo.spec:type_name -> telepresence.manager.InterceptSpec
 	15,  // 6: telepresence.manager.InterceptInfo.client_session:type_name -> telepresence.manager.SessionInfo
 	0,   // 7: telepresence.manager.InterceptInfo.disposition:type_name -> telepresence.manager.InterceptDispositionType
-	87,  // 8: telepresence.manager.InterceptInfo.environment:type_name -> telepresence.manager.InterceptInfo.EnvironmentEntry
-	88,  // 9: telepresence.manager.InterceptInfo.mounts:type_name -> telepresence.manager.InterceptInfo.MountsEntry
-	96,  // 10: telepresence.manager.InterceptInfo.modified_at:type_name -> google.protobuf.Timestamp
+	88,  // 8: telepresence.manager.InterceptInfo.environment:type_name -> telepresence.manager.InterceptInfo.EnvironmentEntry
+	89,  // 9: telepresence.manager.InterceptInfo.mounts:type_name -> telepresence.manager.InterceptInfo.MountsEntry
+	97,  // 10: telepresence.manager.InterceptInfo.modified_at:type_name -> google.protobuf.Timestamp
 	11,  // 11: telepresence.manager.InterceptInfo.service_workloads:type_name -> telepresence.manager.InterceptWorkload
 	15,  // 12: telepresence.manager.ReconnectAgentRequest.session:type_name -> telepresence.manager.SessionInfo
 	8,   // 13: telepresence.manager.ReconnectAgentRequest.agent:type_name -> telepresence.manager.AgentInfo
@@ -6814,9 +6894,9 @@ var file_manager_manager_proto_depIdxs = []int32{
 	8,   // 17: telepresence.manager.ReconnectClientRequest.agents:type_name -> telepresence.manager.AgentInfo
 	15,  // 18: telepresence.manager.AgentsRequest.session:type_name -> telepresence.manager.SessionInfo
 	8,   // 19: telepresence.manager.AgentInfoSnapshot.agents:type_name -> telepresence.manager.AgentInfo
-	89,  // 20: telepresence.manager.AgentInfoDelta.upserts:type_name -> telepresence.manager.AgentInfoDelta.UpsertsEntry
+	90,  // 20: telepresence.manager.AgentInfoDelta.upserts:type_name -> telepresence.manager.AgentInfoDelta.UpsertsEntry
 	12,  // 21: telepresence.manager.InterceptInfoSnapshot.intercepts:type_name -> telepresence.manager.InterceptInfo
-	90,  // 22: telepresence.manager.InterceptInfoDelta.upserts:type_name -> telepresence.manager.InterceptInfoDelta.UpsertsEntry
+	91,  // 22: telepresence.manager.InterceptInfoDelta.upserts:type_name -> telepresence.manager.InterceptInfoDelta.UpsertsEntry
 	15,  // 23: telepresence.manager.SessionEventsRequest.session:type_name -> telepresence.manager.SessionInfo
 	61,  // 24: telepresence.manager.SessionEventsDelta.agent_pods:type_name -> telepresence.manager.AgentPodInfoDelta
 	20,  // 25: telepresence.manager.SessionEventsDelta.intercepts:type_name -> telepresence.manager.InterceptInfoDelta
@@ -6830,16 +6910,16 @@ var file_manager_manager_proto_depIdxs = []int32{
 	1,   // 33: telepresence.manager.AuthorizeSessionAccessResponse.level:type_name -> telepresence.manager.AuthorizeSessionAccessResponse.Level
 	15,  // 34: telepresence.manager.ReviewInterceptRequest.session:type_name -> telepresence.manager.SessionInfo
 	0,   // 35: telepresence.manager.ReviewInterceptRequest.disposition:type_name -> telepresence.manager.InterceptDispositionType
-	91,  // 36: telepresence.manager.ReviewInterceptRequest.environment:type_name -> telepresence.manager.ReviewInterceptRequest.EnvironmentEntry
-	92,  // 37: telepresence.manager.ReviewInterceptRequest.mounts:type_name -> telepresence.manager.ReviewInterceptRequest.MountsEntry
+	92,  // 36: telepresence.manager.ReviewInterceptRequest.environment:type_name -> telepresence.manager.ReviewInterceptRequest.EnvironmentEntry
+	93,  // 37: telepresence.manager.ReviewInterceptRequest.mounts:type_name -> telepresence.manager.ReviewInterceptRequest.MountsEntry
 	15,  // 38: telepresence.manager.RemainRequest.session:type_name -> telepresence.manager.SessionInfo
-	96,  // 39: telepresence.manager.RemainRequest.last_activity:type_name -> google.protobuf.Timestamp
-	97,  // 40: telepresence.manager.LogLevelRequest.duration:type_name -> google.protobuf.Duration
+	97,  // 39: telepresence.manager.RemainRequest.last_activity:type_name -> google.protobuf.Timestamp
+	98,  // 40: telepresence.manager.LogLevelRequest.duration:type_name -> google.protobuf.Duration
 	15,  // 41: telepresence.manager.LogLevelRequest.session:type_name -> telepresence.manager.SessionInfo
 	15,  // 42: telepresence.manager.StreamLogsRequest.session:type_name -> telepresence.manager.SessionInfo
 	2,   // 43: telepresence.manager.LogChunk.frame:type_name -> telepresence.manager.LogChunk.Frame
 	40,  // 44: telepresence.manager.QuicTunnelEndpoint.candidates:type_name -> telepresence.manager.QuicEndpointCandidate
-	96,  // 45: telepresence.manager.SessionCredential.expiry:type_name -> google.protobuf.Timestamp
+	97,  // 45: telepresence.manager.SessionCredential.expiry:type_name -> google.protobuf.Timestamp
 	42,  // 46: telepresence.manager.QuicBackendSnapshot.backends:type_name -> telepresence.manager.QuicBackend
 	15,  // 47: telepresence.manager.LookupRequest.session:type_name -> telepresence.manager.SessionInfo
 	15,  // 48: telepresence.manager.DNSRequest.session:type_name -> telepresence.manager.SessionInfo
@@ -6855,7 +6935,7 @@ var file_manager_manager_proto_depIdxs = []int32{
 	53,  // 58: telepresence.manager.Routing.never_proxy_subnets:type_name -> telepresence.manager.IPNet
 	53,  // 59: telepresence.manager.Routing.allow_conflicting_subnets:type_name -> telepresence.manager.IPNet
 	59,  // 60: telepresence.manager.AgentPodInfoSnapshot.agents:type_name -> telepresence.manager.AgentPodInfo
-	93,  // 61: telepresence.manager.AgentPodInfoDelta.upserts:type_name -> telepresence.manager.AgentPodInfoDelta.UpsertsEntry
+	94,  // 61: telepresence.manager.AgentPodInfoDelta.upserts:type_name -> telepresence.manager.AgentPodInfoDelta.UpsertsEntry
 	15,  // 62: telepresence.manager.AgentConfigRequest.session:type_name -> telepresence.manager.SessionInfo
 	3,   // 63: telepresence.manager.KnownWorkloadKinds.kinds:type_name -> telepresence.manager.WorkloadInfo.Kind
 	66,  // 64: telepresence.manager.ServiceAssociation.ports:type_name -> telepresence.manager.ServicePort
@@ -6863,120 +6943,123 @@ var file_manager_manager_proto_depIdxs = []int32{
 	3,   // 66: telepresence.manager.WorkloadInfo.kind:type_name -> telepresence.manager.WorkloadInfo.Kind
 	68,  // 67: telepresence.manager.WorkloadInfo.services:type_name -> telepresence.manager.ServiceAssociation
 	5,   // 68: telepresence.manager.WorkloadInfo.agent_state:type_name -> telepresence.manager.WorkloadInfo.AgentState
-	94,  // 69: telepresence.manager.WorkloadInfo.intercept_clients:type_name -> telepresence.manager.WorkloadInfo.Intercept
+	95,  // 69: telepresence.manager.WorkloadInfo.intercept_clients:type_name -> telepresence.manager.WorkloadInfo.Intercept
 	4,   // 70: telepresence.manager.WorkloadInfo.state:type_name -> telepresence.manager.WorkloadInfo.State
 	6,   // 71: telepresence.manager.WorkloadEvent.type:type_name -> telepresence.manager.WorkloadEvent.Type
 	69,  // 72: telepresence.manager.WorkloadEvent.workload:type_name -> telepresence.manager.WorkloadInfo
-	96,  // 73: telepresence.manager.WorkloadEventsDelta.since:type_name -> google.protobuf.Timestamp
+	97,  // 73: telepresence.manager.WorkloadEventsDelta.since:type_name -> google.protobuf.Timestamp
 	70,  // 74: telepresence.manager.WorkloadEventsDelta.events:type_name -> telepresence.manager.WorkloadEvent
 	15,  // 75: telepresence.manager.WorkloadEventsRequest.session_info:type_name -> telepresence.manager.SessionInfo
-	96,  // 76: telepresence.manager.WorkloadEventsRequest.since:type_name -> google.protobuf.Timestamp
+	97,  // 76: telepresence.manager.WorkloadEventsRequest.since:type_name -> google.protobuf.Timestamp
 	15,  // 77: telepresence.manager.UninstallAgentsRequest.session_info:type_name -> telepresence.manager.SessionInfo
 	0,   // 78: telepresence.manager.InterceptRoute.disposition:type_name -> telepresence.manager.InterceptDispositionType
-	95,  // 79: telepresence.manager.InterceptRoute.header_filters:type_name -> telepresence.manager.InterceptRoute.HeaderFiltersEntry
+	96,  // 79: telepresence.manager.InterceptRoute.header_filters:type_name -> telepresence.manager.InterceptRoute.HeaderFiltersEntry
 	75,  // 80: telepresence.manager.InterceptRoute.service_workloads:type_name -> telepresence.manager.InterceptRouteWorkload
 	76,  // 81: telepresence.manager.InterceptRouteSnapshot.routes:type_name -> telepresence.manager.InterceptRoute
-	83,  // 82: telepresence.manager.AgentInfo.ContainerInfo.environment:type_name -> telepresence.manager.AgentInfo.ContainerInfo.EnvironmentEntry
-	84,  // 83: telepresence.manager.AgentInfo.ContainerInfo.mounts:type_name -> telepresence.manager.AgentInfo.ContainerInfo.MountsEntry
-	80,  // 84: telepresence.manager.AgentInfo.ContainersEntry.value:type_name -> telepresence.manager.AgentInfo.ContainerInfo
-	8,   // 85: telepresence.manager.AgentInfoDelta.UpsertsEntry.value:type_name -> telepresence.manager.AgentInfo
-	12,  // 86: telepresence.manager.InterceptInfoDelta.UpsertsEntry.value:type_name -> telepresence.manager.InterceptInfo
-	59,  // 87: telepresence.manager.AgentPodInfoDelta.UpsertsEntry.value:type_name -> telepresence.manager.AgentPodInfo
-	98,  // 88: telepresence.manager.Manager.Version:input_type -> google.protobuf.Empty
-	98,  // 89: telepresence.manager.Manager.GetAgentImageFQN:input_type -> google.protobuf.Empty
-	62,  // 90: telepresence.manager.Manager.GetAgentConfig:input_type -> telepresence.manager.AgentConfigRequest
-	98,  // 91: telepresence.manager.Manager.GetClientConfig:input_type -> google.protobuf.Empty
-	98,  // 92: telepresence.manager.Manager.GetTelepresenceAPI:input_type -> google.protobuf.Empty
-	7,   // 93: telepresence.manager.Manager.ArriveAsClient:input_type -> telepresence.manager.ClientInfo
-	13,  // 94: telepresence.manager.Manager.ReconnectAgent:input_type -> telepresence.manager.ReconnectAgentRequest
-	14,  // 95: telepresence.manager.Manager.ReconnectClient:input_type -> telepresence.manager.ReconnectClientRequest
-	8,   // 96: telepresence.manager.Manager.ArriveAsAgent:input_type -> telepresence.manager.AgentInfo
-	32,  // 97: telepresence.manager.Manager.Remain:input_type -> telepresence.manager.RemainRequest
-	15,  // 98: telepresence.manager.Manager.Depart:input_type -> telepresence.manager.SessionInfo
-	33,  // 99: telepresence.manager.Manager.SetLogLevel:input_type -> telepresence.manager.LogLevelRequest
-	34,  // 100: telepresence.manager.Manager.StreamLogs:input_type -> telepresence.manager.StreamLogsRequest
-	15,  // 101: telepresence.manager.Manager.WatchAgentPods:input_type -> telepresence.manager.SessionInfo
-	15,  // 102: telepresence.manager.Manager.WatchAgentPodsDelta:input_type -> telepresence.manager.SessionInfo
-	16,  // 103: telepresence.manager.Manager.WatchAgentPodsInNamespacesDelta:input_type -> telepresence.manager.AgentsRequest
-	15,  // 104: telepresence.manager.Manager.WatchAgents:input_type -> telepresence.manager.SessionInfo
-	15,  // 105: telepresence.manager.Manager.WatchAgentsDelta:input_type -> telepresence.manager.SessionInfo
-	15,  // 106: telepresence.manager.Manager.WatchIntercepts:input_type -> telepresence.manager.SessionInfo
-	15,  // 107: telepresence.manager.Manager.WatchInterceptsDelta:input_type -> telepresence.manager.SessionInfo
-	21,  // 108: telepresence.manager.Manager.WatchSessionEvents:input_type -> telepresence.manager.SessionEventsRequest
-	72,  // 109: telepresence.manager.Manager.WatchWorkloads:input_type -> telepresence.manager.WorkloadEventsRequest
-	15,  // 110: telepresence.manager.Manager.WatchClusterInfo:input_type -> telepresence.manager.SessionInfo
-	15,  // 111: telepresence.manager.Manager.WatchNamespaces:input_type -> telepresence.manager.SessionInfo
-	24,  // 112: telepresence.manager.Manager.EnsureAgent:input_type -> telepresence.manager.EnsureAgentRequest
-	25,  // 113: telepresence.manager.Manager.ReleaseAgent:input_type -> telepresence.manager.ReleaseAgentRequest
-	23,  // 114: telepresence.manager.Manager.PrepareIntercept:input_type -> telepresence.manager.CreateInterceptRequest
-	23,  // 115: telepresence.manager.Manager.CreateIntercept:input_type -> telepresence.manager.CreateInterceptRequest
-	27,  // 116: telepresence.manager.Manager.RemoveIntercept:input_type -> telepresence.manager.RemoveInterceptRequest2
-	28,  // 117: telepresence.manager.Manager.GetIntercept:input_type -> telepresence.manager.GetInterceptRequest
-	31,  // 118: telepresence.manager.Manager.ReviewIntercept:input_type -> telepresence.manager.ReviewInterceptRequest
-	29,  // 119: telepresence.manager.Manager.AuthorizeSessionAccess:input_type -> telepresence.manager.AuthorizeSessionAccessRequest
-	15,  // 120: telepresence.manager.Manager.GetKnownWorkloadKinds:input_type -> telepresence.manager.SessionInfo
-	46,  // 121: telepresence.manager.Manager.Lookup:input_type -> telepresence.manager.LookupRequest
-	48,  // 122: telepresence.manager.Manager.LookupDNS:input_type -> telepresence.manager.DNSRequest
-	50,  // 123: telepresence.manager.Manager.ResolveServicePort:input_type -> telepresence.manager.ResolveServicePortRequest
-	98,  // 124: telepresence.manager.Manager.WatchLogLevel:input_type -> google.protobuf.Empty
-	38,  // 125: telepresence.manager.Manager.Tunnel:input_type -> telepresence.manager.TunnelMessage
-	15,  // 126: telepresence.manager.Manager.GetQuicTunnelEndpoint:input_type -> telepresence.manager.SessionInfo
-	15,  // 127: telepresence.manager.Manager.GetSessionCredential:input_type -> telepresence.manager.SessionInfo
-	15,  // 128: telepresence.manager.Manager.GetQuicAgentCert:input_type -> telepresence.manager.SessionInfo
-	98,  // 129: telepresence.manager.Manager.WatchQuicBackends:input_type -> google.protobuf.Empty
-	64,  // 130: telepresence.manager.Manager.ReportMetrics:input_type -> telepresence.manager.TunnelMetrics
-	73,  // 131: telepresence.manager.Manager.UninstallAgents:input_type -> telepresence.manager.UninstallAgentsRequest
-	77,  // 132: telepresence.manager.Manager.WatchInterceptRoutes:input_type -> telepresence.manager.WatchInterceptRoutesRequest
-	37,  // 133: telepresence.manager.Manager.Version:output_type -> telepresence.manager.VersionInfo2
-	58,  // 134: telepresence.manager.Manager.GetAgentImageFQN:output_type -> telepresence.manager.AgentImageFQN
-	63,  // 135: telepresence.manager.Manager.GetAgentConfig:output_type -> telepresence.manager.AgentConfigResponse
-	57,  // 136: telepresence.manager.Manager.GetClientConfig:output_type -> telepresence.manager.CLIConfig
-	36,  // 137: telepresence.manager.Manager.GetTelepresenceAPI:output_type -> telepresence.manager.TelepresenceAPIInfo
-	15,  // 138: telepresence.manager.Manager.ArriveAsClient:output_type -> telepresence.manager.SessionInfo
-	98,  // 139: telepresence.manager.Manager.ReconnectAgent:output_type -> google.protobuf.Empty
-	98,  // 140: telepresence.manager.Manager.ReconnectClient:output_type -> google.protobuf.Empty
-	15,  // 141: telepresence.manager.Manager.ArriveAsAgent:output_type -> telepresence.manager.SessionInfo
-	98,  // 142: telepresence.manager.Manager.Remain:output_type -> google.protobuf.Empty
-	98,  // 143: telepresence.manager.Manager.Depart:output_type -> google.protobuf.Empty
-	98,  // 144: telepresence.manager.Manager.SetLogLevel:output_type -> google.protobuf.Empty
-	35,  // 145: telepresence.manager.Manager.StreamLogs:output_type -> telepresence.manager.LogChunk
-	60,  // 146: telepresence.manager.Manager.WatchAgentPods:output_type -> telepresence.manager.AgentPodInfoSnapshot
-	61,  // 147: telepresence.manager.Manager.WatchAgentPodsDelta:output_type -> telepresence.manager.AgentPodInfoDelta
-	61,  // 148: telepresence.manager.Manager.WatchAgentPodsInNamespacesDelta:output_type -> telepresence.manager.AgentPodInfoDelta
-	17,  // 149: telepresence.manager.Manager.WatchAgents:output_type -> telepresence.manager.AgentInfoSnapshot
-	18,  // 150: telepresence.manager.Manager.WatchAgentsDelta:output_type -> telepresence.manager.AgentInfoDelta
-	19,  // 151: telepresence.manager.Manager.WatchIntercepts:output_type -> telepresence.manager.InterceptInfoSnapshot
-	20,  // 152: telepresence.manager.Manager.WatchInterceptsDelta:output_type -> telepresence.manager.InterceptInfoDelta
-	22,  // 153: telepresence.manager.Manager.WatchSessionEvents:output_type -> telepresence.manager.SessionEventsDelta
-	71,  // 154: telepresence.manager.Manager.WatchWorkloads:output_type -> telepresence.manager.WorkloadEventsDelta
-	54,  // 155: telepresence.manager.Manager.WatchClusterInfo:output_type -> telepresence.manager.ClusterInfo
-	74,  // 156: telepresence.manager.Manager.WatchNamespaces:output_type -> telepresence.manager.NamespaceList
-	17,  // 157: telepresence.manager.Manager.EnsureAgent:output_type -> telepresence.manager.AgentInfoSnapshot
-	98,  // 158: telepresence.manager.Manager.ReleaseAgent:output_type -> google.protobuf.Empty
-	26,  // 159: telepresence.manager.Manager.PrepareIntercept:output_type -> telepresence.manager.PreparedIntercept
-	12,  // 160: telepresence.manager.Manager.CreateIntercept:output_type -> telepresence.manager.InterceptInfo
-	98,  // 161: telepresence.manager.Manager.RemoveIntercept:output_type -> google.protobuf.Empty
-	12,  // 162: telepresence.manager.Manager.GetIntercept:output_type -> telepresence.manager.InterceptInfo
-	98,  // 163: telepresence.manager.Manager.ReviewIntercept:output_type -> google.protobuf.Empty
-	30,  // 164: telepresence.manager.Manager.AuthorizeSessionAccess:output_type -> telepresence.manager.AuthorizeSessionAccessResponse
-	65,  // 165: telepresence.manager.Manager.GetKnownWorkloadKinds:output_type -> telepresence.manager.KnownWorkloadKinds
-	47,  // 166: telepresence.manager.Manager.Lookup:output_type -> telepresence.manager.LookupResponse
-	49,  // 167: telepresence.manager.Manager.LookupDNS:output_type -> telepresence.manager.DNSResponse
-	51,  // 168: telepresence.manager.Manager.ResolveServicePort:output_type -> telepresence.manager.ResolveServicePortResponse
-	33,  // 169: telepresence.manager.Manager.WatchLogLevel:output_type -> telepresence.manager.LogLevelRequest
-	38,  // 170: telepresence.manager.Manager.Tunnel:output_type -> telepresence.manager.TunnelMessage
-	39,  // 171: telepresence.manager.Manager.GetQuicTunnelEndpoint:output_type -> telepresence.manager.QuicTunnelEndpoint
-	41,  // 172: telepresence.manager.Manager.GetSessionCredential:output_type -> telepresence.manager.SessionCredential
-	45,  // 173: telepresence.manager.Manager.GetQuicAgentCert:output_type -> telepresence.manager.QuicAgentCert
-	43,  // 174: telepresence.manager.Manager.WatchQuicBackends:output_type -> telepresence.manager.QuicBackendSnapshot
-	98,  // 175: telepresence.manager.Manager.ReportMetrics:output_type -> google.protobuf.Empty
-	98,  // 176: telepresence.manager.Manager.UninstallAgents:output_type -> google.protobuf.Empty
-	78,  // 177: telepresence.manager.Manager.WatchInterceptRoutes:output_type -> telepresence.manager.InterceptRouteSnapshot
-	133, // [133:178] is the sub-list for method output_type
-	88,  // [88:133] is the sub-list for method input_type
-	88,  // [88:88] is the sub-list for extension type_name
-	88,  // [88:88] is the sub-list for extension extendee
-	0,   // [0:88] is the sub-list for field type_name
+	15,  // 82: telepresence.manager.AbortInterceptRequest.session:type_name -> telepresence.manager.SessionInfo
+	84,  // 83: telepresence.manager.AgentInfo.ContainerInfo.environment:type_name -> telepresence.manager.AgentInfo.ContainerInfo.EnvironmentEntry
+	85,  // 84: telepresence.manager.AgentInfo.ContainerInfo.mounts:type_name -> telepresence.manager.AgentInfo.ContainerInfo.MountsEntry
+	81,  // 85: telepresence.manager.AgentInfo.ContainersEntry.value:type_name -> telepresence.manager.AgentInfo.ContainerInfo
+	8,   // 86: telepresence.manager.AgentInfoDelta.UpsertsEntry.value:type_name -> telepresence.manager.AgentInfo
+	12,  // 87: telepresence.manager.InterceptInfoDelta.UpsertsEntry.value:type_name -> telepresence.manager.InterceptInfo
+	59,  // 88: telepresence.manager.AgentPodInfoDelta.UpsertsEntry.value:type_name -> telepresence.manager.AgentPodInfo
+	99,  // 89: telepresence.manager.Manager.Version:input_type -> google.protobuf.Empty
+	99,  // 90: telepresence.manager.Manager.GetAgentImageFQN:input_type -> google.protobuf.Empty
+	62,  // 91: telepresence.manager.Manager.GetAgentConfig:input_type -> telepresence.manager.AgentConfigRequest
+	99,  // 92: telepresence.manager.Manager.GetClientConfig:input_type -> google.protobuf.Empty
+	99,  // 93: telepresence.manager.Manager.GetTelepresenceAPI:input_type -> google.protobuf.Empty
+	7,   // 94: telepresence.manager.Manager.ArriveAsClient:input_type -> telepresence.manager.ClientInfo
+	13,  // 95: telepresence.manager.Manager.ReconnectAgent:input_type -> telepresence.manager.ReconnectAgentRequest
+	14,  // 96: telepresence.manager.Manager.ReconnectClient:input_type -> telepresence.manager.ReconnectClientRequest
+	8,   // 97: telepresence.manager.Manager.ArriveAsAgent:input_type -> telepresence.manager.AgentInfo
+	32,  // 98: telepresence.manager.Manager.Remain:input_type -> telepresence.manager.RemainRequest
+	15,  // 99: telepresence.manager.Manager.Depart:input_type -> telepresence.manager.SessionInfo
+	33,  // 100: telepresence.manager.Manager.SetLogLevel:input_type -> telepresence.manager.LogLevelRequest
+	34,  // 101: telepresence.manager.Manager.StreamLogs:input_type -> telepresence.manager.StreamLogsRequest
+	15,  // 102: telepresence.manager.Manager.WatchAgentPods:input_type -> telepresence.manager.SessionInfo
+	15,  // 103: telepresence.manager.Manager.WatchAgentPodsDelta:input_type -> telepresence.manager.SessionInfo
+	16,  // 104: telepresence.manager.Manager.WatchAgentPodsInNamespacesDelta:input_type -> telepresence.manager.AgentsRequest
+	15,  // 105: telepresence.manager.Manager.WatchAgents:input_type -> telepresence.manager.SessionInfo
+	15,  // 106: telepresence.manager.Manager.WatchAgentsDelta:input_type -> telepresence.manager.SessionInfo
+	15,  // 107: telepresence.manager.Manager.WatchIntercepts:input_type -> telepresence.manager.SessionInfo
+	15,  // 108: telepresence.manager.Manager.WatchInterceptsDelta:input_type -> telepresence.manager.SessionInfo
+	21,  // 109: telepresence.manager.Manager.WatchSessionEvents:input_type -> telepresence.manager.SessionEventsRequest
+	72,  // 110: telepresence.manager.Manager.WatchWorkloads:input_type -> telepresence.manager.WorkloadEventsRequest
+	15,  // 111: telepresence.manager.Manager.WatchClusterInfo:input_type -> telepresence.manager.SessionInfo
+	15,  // 112: telepresence.manager.Manager.WatchNamespaces:input_type -> telepresence.manager.SessionInfo
+	24,  // 113: telepresence.manager.Manager.EnsureAgent:input_type -> telepresence.manager.EnsureAgentRequest
+	25,  // 114: telepresence.manager.Manager.ReleaseAgent:input_type -> telepresence.manager.ReleaseAgentRequest
+	23,  // 115: telepresence.manager.Manager.PrepareIntercept:input_type -> telepresence.manager.CreateInterceptRequest
+	23,  // 116: telepresence.manager.Manager.CreateIntercept:input_type -> telepresence.manager.CreateInterceptRequest
+	27,  // 117: telepresence.manager.Manager.RemoveIntercept:input_type -> telepresence.manager.RemoveInterceptRequest2
+	28,  // 118: telepresence.manager.Manager.GetIntercept:input_type -> telepresence.manager.GetInterceptRequest
+	31,  // 119: telepresence.manager.Manager.ReviewIntercept:input_type -> telepresence.manager.ReviewInterceptRequest
+	29,  // 120: telepresence.manager.Manager.AuthorizeSessionAccess:input_type -> telepresence.manager.AuthorizeSessionAccessRequest
+	15,  // 121: telepresence.manager.Manager.GetKnownWorkloadKinds:input_type -> telepresence.manager.SessionInfo
+	46,  // 122: telepresence.manager.Manager.Lookup:input_type -> telepresence.manager.LookupRequest
+	48,  // 123: telepresence.manager.Manager.LookupDNS:input_type -> telepresence.manager.DNSRequest
+	50,  // 124: telepresence.manager.Manager.ResolveServicePort:input_type -> telepresence.manager.ResolveServicePortRequest
+	99,  // 125: telepresence.manager.Manager.WatchLogLevel:input_type -> google.protobuf.Empty
+	38,  // 126: telepresence.manager.Manager.Tunnel:input_type -> telepresence.manager.TunnelMessage
+	15,  // 127: telepresence.manager.Manager.GetQuicTunnelEndpoint:input_type -> telepresence.manager.SessionInfo
+	15,  // 128: telepresence.manager.Manager.GetSessionCredential:input_type -> telepresence.manager.SessionInfo
+	15,  // 129: telepresence.manager.Manager.GetQuicAgentCert:input_type -> telepresence.manager.SessionInfo
+	99,  // 130: telepresence.manager.Manager.WatchQuicBackends:input_type -> google.protobuf.Empty
+	64,  // 131: telepresence.manager.Manager.ReportMetrics:input_type -> telepresence.manager.TunnelMetrics
+	73,  // 132: telepresence.manager.Manager.UninstallAgents:input_type -> telepresence.manager.UninstallAgentsRequest
+	77,  // 133: telepresence.manager.Manager.WatchInterceptRoutes:input_type -> telepresence.manager.WatchInterceptRoutesRequest
+	79,  // 134: telepresence.manager.Manager.AbortIntercept:input_type -> telepresence.manager.AbortInterceptRequest
+	37,  // 135: telepresence.manager.Manager.Version:output_type -> telepresence.manager.VersionInfo2
+	58,  // 136: telepresence.manager.Manager.GetAgentImageFQN:output_type -> telepresence.manager.AgentImageFQN
+	63,  // 137: telepresence.manager.Manager.GetAgentConfig:output_type -> telepresence.manager.AgentConfigResponse
+	57,  // 138: telepresence.manager.Manager.GetClientConfig:output_type -> telepresence.manager.CLIConfig
+	36,  // 139: telepresence.manager.Manager.GetTelepresenceAPI:output_type -> telepresence.manager.TelepresenceAPIInfo
+	15,  // 140: telepresence.manager.Manager.ArriveAsClient:output_type -> telepresence.manager.SessionInfo
+	99,  // 141: telepresence.manager.Manager.ReconnectAgent:output_type -> google.protobuf.Empty
+	99,  // 142: telepresence.manager.Manager.ReconnectClient:output_type -> google.protobuf.Empty
+	15,  // 143: telepresence.manager.Manager.ArriveAsAgent:output_type -> telepresence.manager.SessionInfo
+	99,  // 144: telepresence.manager.Manager.Remain:output_type -> google.protobuf.Empty
+	99,  // 145: telepresence.manager.Manager.Depart:output_type -> google.protobuf.Empty
+	99,  // 146: telepresence.manager.Manager.SetLogLevel:output_type -> google.protobuf.Empty
+	35,  // 147: telepresence.manager.Manager.StreamLogs:output_type -> telepresence.manager.LogChunk
+	60,  // 148: telepresence.manager.Manager.WatchAgentPods:output_type -> telepresence.manager.AgentPodInfoSnapshot
+	61,  // 149: telepresence.manager.Manager.WatchAgentPodsDelta:output_type -> telepresence.manager.AgentPodInfoDelta
+	61,  // 150: telepresence.manager.Manager.WatchAgentPodsInNamespacesDelta:output_type -> telepresence.manager.AgentPodInfoDelta
+	17,  // 151: telepresence.manager.Manager.WatchAgents:output_type -> telepresence.manager.AgentInfoSnapshot
+	18,  // 152: telepresence.manager.Manager.WatchAgentsDelta:output_type -> telepresence.manager.AgentInfoDelta
+	19,  // 153: telepresence.manager.Manager.WatchIntercepts:output_type -> telepresence.manager.InterceptInfoSnapshot
+	20,  // 154: telepresence.manager.Manager.WatchInterceptsDelta:output_type -> telepresence.manager.InterceptInfoDelta
+	22,  // 155: telepresence.manager.Manager.WatchSessionEvents:output_type -> telepresence.manager.SessionEventsDelta
+	71,  // 156: telepresence.manager.Manager.WatchWorkloads:output_type -> telepresence.manager.WorkloadEventsDelta
+	54,  // 157: telepresence.manager.Manager.WatchClusterInfo:output_type -> telepresence.manager.ClusterInfo
+	74,  // 158: telepresence.manager.Manager.WatchNamespaces:output_type -> telepresence.manager.NamespaceList
+	17,  // 159: telepresence.manager.Manager.EnsureAgent:output_type -> telepresence.manager.AgentInfoSnapshot
+	99,  // 160: telepresence.manager.Manager.ReleaseAgent:output_type -> google.protobuf.Empty
+	26,  // 161: telepresence.manager.Manager.PrepareIntercept:output_type -> telepresence.manager.PreparedIntercept
+	12,  // 162: telepresence.manager.Manager.CreateIntercept:output_type -> telepresence.manager.InterceptInfo
+	99,  // 163: telepresence.manager.Manager.RemoveIntercept:output_type -> google.protobuf.Empty
+	12,  // 164: telepresence.manager.Manager.GetIntercept:output_type -> telepresence.manager.InterceptInfo
+	99,  // 165: telepresence.manager.Manager.ReviewIntercept:output_type -> google.protobuf.Empty
+	30,  // 166: telepresence.manager.Manager.AuthorizeSessionAccess:output_type -> telepresence.manager.AuthorizeSessionAccessResponse
+	65,  // 167: telepresence.manager.Manager.GetKnownWorkloadKinds:output_type -> telepresence.manager.KnownWorkloadKinds
+	47,  // 168: telepresence.manager.Manager.Lookup:output_type -> telepresence.manager.LookupResponse
+	49,  // 169: telepresence.manager.Manager.LookupDNS:output_type -> telepresence.manager.DNSResponse
+	51,  // 170: telepresence.manager.Manager.ResolveServicePort:output_type -> telepresence.manager.ResolveServicePortResponse
+	33,  // 171: telepresence.manager.Manager.WatchLogLevel:output_type -> telepresence.manager.LogLevelRequest
+	38,  // 172: telepresence.manager.Manager.Tunnel:output_type -> telepresence.manager.TunnelMessage
+	39,  // 173: telepresence.manager.Manager.GetQuicTunnelEndpoint:output_type -> telepresence.manager.QuicTunnelEndpoint
+	41,  // 174: telepresence.manager.Manager.GetSessionCredential:output_type -> telepresence.manager.SessionCredential
+	45,  // 175: telepresence.manager.Manager.GetQuicAgentCert:output_type -> telepresence.manager.QuicAgentCert
+	43,  // 176: telepresence.manager.Manager.WatchQuicBackends:output_type -> telepresence.manager.QuicBackendSnapshot
+	99,  // 177: telepresence.manager.Manager.ReportMetrics:output_type -> google.protobuf.Empty
+	99,  // 178: telepresence.manager.Manager.UninstallAgents:output_type -> google.protobuf.Empty
+	78,  // 179: telepresence.manager.Manager.WatchInterceptRoutes:output_type -> telepresence.manager.InterceptRouteSnapshot
+	99,  // 180: telepresence.manager.Manager.AbortIntercept:output_type -> google.protobuf.Empty
+	135, // [135:181] is the sub-list for method output_type
+	89,  // [89:135] is the sub-list for method input_type
+	89,  // [89:89] is the sub-list for extension type_name
+	89,  // [89:89] is the sub-list for extension extendee
+	0,   // [0:89] is the sub-list for field type_name
 }
 
 func init() { file_manager_manager_proto_init() }
@@ -6996,7 +7079,7 @@ func file_manager_manager_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_manager_manager_proto_rawDesc), len(file_manager_manager_proto_rawDesc)),
 			NumEnums:      7,
-			NumMessages:   89,
+			NumMessages:   90,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

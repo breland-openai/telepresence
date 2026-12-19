@@ -280,6 +280,13 @@ func (s *externalService) CreateIntercept(ctx context.Context, ciReq *rpc.Create
 	return s.inner.CreateIntercept(ctx, ciReq)
 }
 
+func (s *externalService) AbortIntercept(ctx context.Context, req *rpc.AbortInterceptRequest) (*empty.Empty, error) {
+	if err := requireAuthenticated(ctx); err != nil {
+		return nil, err
+	}
+	return s.inner.AbortIntercept(ctx, req)
+}
+
 func (s *externalService) RemoveIntercept(ctx context.Context, riReq *rpc.RemoveInterceptRequest2) (*empty.Empty, error) {
 	if err := requireAuthenticated(ctx); err != nil {
 		return nil, err

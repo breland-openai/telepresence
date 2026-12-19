@@ -345,6 +345,7 @@ func (s *session) setCurrentIntercepts(iis []*manager.InterceptInfo) {
 				ic.localMountPort = aw.mountPort
 				ic.readOnly = aw.readOnly
 				ic.ownsMountPoint.Store(aw.ownsMountPoint)
+				aw.ownsMountPoint = false
 			}
 		}
 		intercepts[ii.Id] = ic
@@ -796,12 +797,11 @@ func (s *session) AddIntercept(ctx context.Context, ir *rpc.CreateInterceptReque
 		return nil, err
 	}
 	ir.MountPoint = mp
-	// Cleared once the manager has accepted the intercept, handing ownership of the
-	// directory to the intercept struct that removeIntercept will eventually tear down.
-	mountPointHandedOff := false
+	// The watch transfers mount ownership to a local intercept. A manager
+	// receipt alone does not ensure that a local owner ever existed.
 	if ownsMountPoint {
 		defer func() {
-			if !mountPointHandedOff {
+			if ownsMountPoint {
 				removeMountPointDir(ctx, ir.MountPoint)
 			}
 		}()
@@ -887,6 +887,7 @@ func (s *session) AddIntercept(ctx context.Context, ir *rpc.CreateInterceptReque
 	s.currentInterceptsLock.Unlock()
 	defer func() {
 		s.currentInterceptsLock.Lock()
+		ownsMountPoint = aw.ownsMountPoint
 		cur, reserved := s.interceptWaiters[spec.Name]
 		if reserved && cur == aw {
 			delete(s.interceptWaiters, spec.Name)
@@ -900,15 +901,16 @@ func (s *session) AddIntercept(ctx context.Context, ir *rpc.CreateInterceptReque
 		clog.Debugf(c, "manager responded to CreateIntercept with error %v", err)
 		return nil, err
 	}
-	mountPointHandedOff = true
 
 	clog.Debugf(c, "created intercept %s", ii.Spec.Name)
 
+	// A subsequent watch update can replace ii. Keep the create receipt.
+	created := ii
 	success := false
 	defer func() {
 		if !success {
 			clog.Debugf(c, "intercept %s failed to create, will remove...", ii.Spec.Name)
-			if removeErr := s.RemoveIntercept(ii.Spec.Name); removeErr != nil {
+			if removeErr := s.abortCreation(created); removeErr != nil {
 				clog.Warnf(c, "failed to remove failed intercept %s: %v", ii.Spec.Name, removeErr)
 			}
 		}
@@ -926,6 +928,9 @@ func (s *session) AddIntercept(ctx context.Context, ir *rpc.CreateInterceptReque
 			}
 			ic := wr.intercept
 			ii = ic.InterceptInfo
+			if created.Generation != "" && ii.Generation != created.Generation {
+				return nil, status.Error(codes.FailedPrecondition, "intercept replaced during creation")
+			}
 			if ii.Disposition != manager.InterceptDispositionType_ACTIVE {
 				continue
 			}
@@ -959,6 +964,34 @@ func (s *session) AddIntercept(ctx context.Context, ir *rpc.CreateInterceptReque
 			return ii, nil
 		}
 	}
+}
+
+func (s *session) abortCreation(created *manager.InterceptInfo) error {
+	if created.GetGeneration() == "" {
+		// Legacy managers have no conditional removal. Keep the existing
+		// local teardown for visible intercepts only.
+		name := created.GetSpec().GetName()
+		if ic := s.getInterceptByName(name); ic != nil && ic.Generation == "" && ic.Id == created.Id &&
+			created.GetClientSession().GetSessionId() == s.SessionInfo().GetSessionId() {
+			return s.removeIntercept(ic)
+		}
+		return nil
+	}
+	return abortGeneration(s, s.ManagerClient(), s.SessionInfo(), created)
+}
+
+func abortGeneration(ctx context.Context, mc manager.ManagerClient, owner *manager.SessionInfo, created *manager.InterceptInfo) error {
+	name := created.GetSpec().GetName()
+	if owner.GetSessionId() == "" || owner.GetSessionId() != created.GetClientSession().GetSessionId() ||
+		name == "" || created.GetGeneration() == "" || created.GetId() != owner.SessionId+":"+name {
+		return status.Error(codes.FailedPrecondition, "invalid intercept creation receipt")
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, err := mc.AbortIntercept(cleanup, &manager.AbortInterceptRequest{
+		Session: owner, Name: name, Generation: created.Generation,
+	})
+	return err
 }
 
 // RemoveIntercept removes one intercept by name.
