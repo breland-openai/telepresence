@@ -1044,12 +1044,16 @@ func (s *service) newAgentPodProjection(
 	}
 }
 
+type agentPodDeltas = <-chan cache.Delta[string, *rpc.AgentPodInfo]
+
 // Keep the watched sessions even while their pods are inactive. An eviction
 // can be withdrawn, making the same session eligible for routing again.
 func (p *agentPodProjection) run(ctx context.Context, sessionDone <-chan struct{},
 	agentsCh <-chan cache.Delta[tunnel.SessionID, *state.AgentSession], interceptsCh <-chan cache.Delta[string, *state.Intercept],
-) {
+) <-chan agentPodDeltas {
+	ready := make(chan agentPodDeltas, 1)
 	go func() {
+		initial := true
 		agents := make(map[tunnel.SessionID]*state.AgentSession)
 		for {
 			select {
@@ -1062,12 +1066,21 @@ func (p *agentPodProjection) run(ctx context.Context, sessionDone <-chan struct{
 					return
 				}
 				for id, a := range delta.Upserts {
+					if ctx.Err() != nil {
+						return
+					}
 					agents[id] = a
 					p.updateAgent(ctx, string(id), a, nil)
 				}
 				for id := range delta.Removals {
 					delete(agents, id)
 					p.agentPodInfos.Delete(string(id))
+				}
+				// Subscribe only after projecting the entire source snapshot.
+				// Even an empty snapshot is authoritative on a client retry.
+				if initial && ctx.Err() == nil {
+					ready <- p.agentPodInfos.Subscribe(ctx.Done(), nil)
+					initial = false
 				}
 			case _, ok := <-interceptsCh:
 				if !ok {
@@ -1081,6 +1094,7 @@ func (p *agentPodProjection) run(ctx context.Context, sessionDone <-chan struct{
 			}
 		}
 	}()
+	return ready
 }
 
 // On an intercept change, only the pod's eligibility and Intercepted flag
@@ -1128,11 +1142,6 @@ func (p *agentPodProjection) updateAgent(ctx context.Context, key string, a *sta
 	})
 }
 
-// subscribe returns the channel of deltas produced by the projection.
-func (p *agentPodProjection) subscribe(done <-chan struct{}) <-chan cache.Delta[string, *rpc.AgentPodInfo] {
-	return p.agentPodInfos.Subscribe(done, nil)
-}
-
 func (s *service) watchAgentPodsDelta(ctx context.Context, clientInfo *state.ClientSession, namespaces []string, stream grpc.ServerStreamingServer[rpc.AgentPodInfoDelta]) error {
 	if err := s.checkReadAccess(ctx, clientInfo, namespaces); err != nil {
 		return err
@@ -1142,16 +1151,21 @@ func (s *service) watchAgentPodsDelta(ctx context.Context, clientInfo *state.Cli
 	clientSessionID := managerutil.GetSessionID(ctx)
 	agentsCh, interceptsCh, sessionDone := s.createAgentPodWatchers(ctx, namespaces)
 	proj := s.newAgentPodProjection(ctx, cancel, clientInfo, clientSessionID)
-	proj.run(ctx, sessionDone, agentsCh, interceptsCh)
+	ready := proj.run(ctx, sessionDone, agentsCh, interceptsCh)
 
-	agentPodInfosCh := proj.subscribe(ctx.Done())
+	var agentPodInfosCh agentPodDeltas
 	for {
 		select {
 		case <-ctx.Done():
 			return unavailableCause(ctx)
 		case <-sessionDone:
 			return nil
-		case delta := <-agentPodInfosCh:
+		case agentPodInfosCh = <-ready:
+			ready = nil
+		case delta, ok := <-agentPodInfosCh:
+			if !ok {
+				return unavailableCause(ctx)
+			}
 			if err := stream.Send(&rpc.AgentPodInfoDelta{Upserts: delta.Upserts, Removals: maps2.KeySlice(delta.Removals)}); err != nil {
 				return err
 			}
@@ -1613,8 +1627,8 @@ func (s *service) WatchSessionEvents(request *rpc.SessionEventsRequest, stream g
 	clientSessionID := managerutil.GetSessionID(ctx)
 	agentsCh, refreshCh, sessionDone := s.createAgentPodWatchers(ctx, namespaces)
 	proj := s.newAgentPodProjection(ctx, cancel, clientInfo, clientSessionID)
-	proj.run(ctx, sessionDone, agentsCh, refreshCh)
-	agentPodInfosCh := proj.subscribe(ctx.Done())
+	ready := proj.run(ctx, sessionDone, agentsCh, refreshCh)
+	var agentPodInfosCh agentPodDeltas
 
 	interceptsCh, _, err := s.watchIntercepts(ctx, request.Session)
 	if err != nil {
@@ -1627,7 +1641,12 @@ func (s *service) WatchSessionEvents(request *rpc.SessionEventsRequest, stream g
 			return unavailableCause(ctx)
 		case <-sessionDone:
 			return nil
-		case delta := <-agentPodInfosCh:
+		case agentPodInfosCh = <-ready:
+			ready = nil
+		case delta, ok := <-agentPodInfosCh:
+			if !ok {
+				return unavailableCause(ctx)
+			}
 			clog.Debugf(ctx, "Sending %d agent-pod upserts and %d agent-pod removals", len(delta.Upserts), len(delta.Removals))
 			apid := &rpc.AgentPodInfoDelta{Upserts: delta.Upserts, Removals: maps2.KeySlice(delta.Removals)}
 			if err := stream.Send(&rpc.SessionEventsDelta{AgentPods: apid}); err != nil {
