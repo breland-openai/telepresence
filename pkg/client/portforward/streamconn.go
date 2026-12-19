@@ -39,6 +39,7 @@ type dialerKey struct{}
 type config struct {
 	podDialers *xsync.Map[types.UID, *podDialer]
 	restConfig *rest.Config
+	agent      bool
 }
 
 func WithRestConfig(ctx context.Context, restConfig *rest.Config) context.Context {
@@ -46,6 +47,16 @@ func WithRestConfig(ctx context.Context, restConfig *rest.Config) context.Contex
 		podDialers: xsync.NewMap[types.UID, *podDialer](),
 		restConfig: restConfig,
 	})
+}
+
+// AgentDialer shares the usual transport cache and retains missing-pod evidence for agent retries.
+func AgentDialer(ctx context.Context) func(context.Context, string) (net.Conn, error) {
+	if cfg, ok := ctx.Value(dialerKey{}).(*config); ok {
+		copyCfg := *cfg
+		copyCfg.agent = true
+		ctx = context.WithValue(ctx, dialerKey{}, &copyCfg)
+	}
+	return Dialer(ctx)
 }
 
 func Dialer(ctx context.Context) func(ctx context.Context, address string) (net.Conn, error) {
@@ -92,13 +103,21 @@ func dialContext(grpcCtx, logCtx context.Context, addr string, cfg *config) (net
 }
 
 func newPodDialer(ctx context.Context, key types.UID, cfg *config, name, namespace string) (*podDialer, error) {
-	sd, err := newStreamDialer(ctx, cfg.restConfig, name, namespace, client.GetConfig(ctx).Cluster().ForceSPDY)
+	var evidence *agentUpgrade
+	if cfg.agent {
+		evidence = &agentUpgrade{name: name}
+	}
+	sd, err := newStreamDialer(ctx, cfg.restConfig, name, namespace, client.GetConfig(ctx).Cluster().ForceSPDY, evidence)
 	if err != nil {
 		return nil, err
 	}
 	streamConn, protocol, err := sd.Dial(ProtocolV1Name)
 	if err != nil {
-		return nil, fmt.Errorf("error upgrading connection: %s", err)
+		err = fmt.Errorf("error upgrading connection: %s", err)
+		if evidence != nil && evidence.missing {
+			err = &MissingPodError{err}
+		}
+		return nil, err
 	}
 	if protocol != ProtocolV1Name {
 		return nil, fmt.Errorf("unable to negotiate protocol: client supports %q, server returned %q", ProtocolV1Name, protocol)
@@ -115,7 +134,7 @@ func newPodDialer(ctx context.Context, key types.UID, cfg *config, name, namespa
 	return pc, nil
 }
 
-func newStreamDialer(ctx context.Context, config *rest.Config, podName, namespace string, forceSPDY bool) (httpstream.Dialer, error) {
+func newStreamDialer(ctx context.Context, config *rest.Config, podName, namespace string, forceSPDY bool, evidence *agentUpgrade) (httpstream.Dialer, error) {
 	err := setKubernetesDefaults(config)
 	if err != nil {
 		return nil, err
@@ -136,6 +155,10 @@ func newStreamDialer(ctx context.Context, config *rest.Config, podName, namespac
 	if err != nil {
 		return nil, err
 	}
+	if evidence != nil {
+		evidence.RoundTripper = transport
+		transport = evidence
+	}
 	dialer := spdy.NewDialerForStreaming(upgrader, &http.Client{Transport: transport}, "POST", url)
 	if !forceSPDY {
 		clog.Debugf(ctx, "Using WebSocket based port-forward to pod %s.%s", podName, namespace)
@@ -145,6 +168,9 @@ func newStreamDialer(ctx context.Context, config *rest.Config, podName, namespac
 		}
 		// First attempt tunneling (websocket) dialer, then fallback to spdy dialer.
 		dialer = portforward.NewFallbackDialerForStreaming(tunnelingDialer, dialer, func(err error) bool {
+			if evidence != nil {
+				evidence.observe(err)
+			}
 			return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
 		})
 	} else {

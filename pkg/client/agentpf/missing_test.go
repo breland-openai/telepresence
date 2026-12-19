@@ -35,6 +35,10 @@ func TestMissingPodBackoff(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","message":"pods \"echo\" not found","code":404,"details":{"name":"echo","kind":"pods"}}`))
@@ -54,7 +58,7 @@ func TestMissingPodBackoff(t *testing.T) {
 	wait := func() { require.Error(t, cs.WaitForIP(ctx, 500*time.Millisecond, "alpha", ip)) }
 	wait()
 	first := requests.Load()
-	require.Positive(t, first)
+	require.EqualValues(t, 2, first)
 	set(ai)
 	wait()
 	require.Equal(t, first, requests.Load())
@@ -94,4 +98,32 @@ func TestMissingPodBackoff(t *testing.T) {
 	_, stale := cs.missingUntil[key]
 	cs.snapshotMu.RUnlock()
 	require.False(t, stale)
+}
+
+// Cancellation can race with the final upgrade response. Do not let a
+// cancelled dial suppress a subsequent live caller for the same pod.
+func TestMissingPodCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cs := newTestClients(t.Context(), "alpha")
+	ai := podInfo("echo", "alpha", "10.244.0.7")
+	ai.PodId = "uid"
+	require.NoError(t, cs.ApplyPodsDelta(true, map[string]*manager.AgentPodInfo{"echo.alpha": ai}, nil))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			cancel()
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404,"details":{"name":"echo","kind":"pods"}}`))
+	}))
+	defer srv.Close()
+	cfg := portforward.WithRestConfig(tpClient.WithConfig(t.Context(), tpClient.GetDefaultConfig()), &rest.Config{Host: srv.URL})
+	dial := wrapPortForwardDialer(cs, podKey{name: "echo", namespace: "alpha", uid: "uid"}, portforward.AgentDialer(cfg))
+	addr := portforward.PodAddress{Name: "echo", Namespace: "alpha", PodID: "uid", Port: 10000}
+	_, err := dial(ctx, addr.String())
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.Error(t, err)
+	require.Empty(t, cs.missingUntil)
 }

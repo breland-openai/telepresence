@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 
 	"github.com/telepresenceio/clog"
+	"github.com/telepresenceio/telepresence/v2/pkg/client/portforward"
 )
 
 // errNoDirectAccess is the cached connection error when a dial fails for a pod
@@ -47,11 +48,10 @@ func wrapPortForwardDialer(
 			}
 		}
 		conn, err := dial(ctx, address)
+		var missing *portforward.MissingPodError
 		if err != nil && isPortForwardForbidden(err) {
 			owner.markPortForwardDenied(pod)
-		} else if pod.uid != "" && err != nil && err.Error() == `error upgrading connection: unable to upgrade connection: pods "`+pod.name+`" not found` {
-			// The SPDY upgrader flattens StatusError to text. Match only the
-			// exact missing target, never a generic proxy or endpoint 404.
+		} else if pod.uid != "" && ctx.Err() == nil && errors.As(err, &missing) {
 			owner.snapshotMu.Lock()
 			if owner.snapshot[key] != nil {
 				if owner.missingUntil == nil {

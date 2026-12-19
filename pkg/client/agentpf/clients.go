@@ -591,7 +591,7 @@ func NewClients(
 		wlWaiters:       xsync.NewMap[string, chan struct{}](),
 		proxyVias:       xsync.NewMap[string, struct{}](),
 		tokenProvider:   tokenProvider,
-		pfDialerFactory: portforward.Dialer,
+		pfDialerFactory: portforward.AgentDialer,
 	}
 	// One TLS session cache for every agent QUIC dial this connector session ever makes:
 	// tls.ClientSessionCache is keyed by ServerName, so a single LRU instance shared
