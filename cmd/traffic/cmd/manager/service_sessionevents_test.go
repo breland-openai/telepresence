@@ -312,6 +312,17 @@ func TestWatchSessionEvents_InterceptedFlipsOnActiveIntercept(t *testing.T) {
 			break
 		}
 	}
+
+	// The next projection batch must not reuse the previous active set.
+	mgr.State().RemoveIntercept(aliceIntercept.Id)
+	for {
+		delta := recvAgentPodsDelta(t, wse)
+		for _, a := range delta.Upserts {
+			if a.WorkloadName == helloAgent.Name && !a.Intercepted {
+				return
+			}
+		}
+	}
 }
 
 // TestWatchSessionEvents_StreamEndsOnSessionDone proves that the stream ends

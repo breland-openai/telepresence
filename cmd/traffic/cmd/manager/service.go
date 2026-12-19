@@ -1016,7 +1016,7 @@ func (s *service) WatchAgentPodsInNamespacesDelta(request *rpc.AgentsRequest, st
 // agentPodProjection folds AgentSession deltas into a debounced, deduped map
 // of rpc.AgentPodInfo -- the projection shared by watchAgentPodsDelta and
 // WatchSessionEvents: inactive-pod filtering (mutator.Map), the per-client
-// Intercepted flag (state.IsInterceptedBy) and QuicSni (quicSNIForAgent).
+// Intercepted flag (active intercepts) and QuicSni (quicSNIForAgent).
 type agentPodProjection struct {
 	s               *service
 	clientInfo      *state.ClientSession
@@ -1061,9 +1061,13 @@ func (p *agentPodProjection) run(ctx context.Context, sessionDone <-chan struct{
 				if !ok {
 					return
 				}
+				var active []*state.Intercept
+				if len(delta.Upserts) > 0 {
+					active = p.s.state.ActiveInterceptsForClient(p.clientSessionID)
+				}
 				for id, a := range delta.Upserts {
 					agents[id] = a
-					p.updateAgent(ctx, string(id), a, nil)
+					p.updateAgent(ctx, string(id), a, nil, active)
 				}
 				for id := range delta.Removals {
 					delete(agents, id)
@@ -1073,10 +1077,14 @@ func (p *agentPodProjection) run(ctx context.Context, sessionDone <-chan struct{
 				if !ok {
 					return
 				}
+				var active []*state.Intercept
+				if len(agents) > 0 {
+					active = p.s.state.ActiveInterceptsForClient(p.clientSessionID)
+				}
 				for id, a := range agents {
 					key := string(id)
 					previous, _ := p.agentPodInfos.Load(key)
-					p.updateAgent(ctx, key, a, previous)
+					p.updateAgent(ctx, key, a, previous, active)
 				}
 			}
 		}
@@ -1085,7 +1093,9 @@ func (p *agentPodProjection) run(ctx context.Context, sessionDone <-chan struct{
 
 // On an intercept change, only the pod's eligibility and Intercepted flag
 // can change. An agent update supplies fresh pod information.
-func (p *agentPodProjection) updateAgent(ctx context.Context, key string, a *state.AgentSession, previous *rpc.AgentPodInfo) {
+func (p *agentPodProjection) updateAgent(
+	ctx context.Context, key string, a *state.AgentSession, previous *rpc.AgentPodInfo, active []*state.Intercept,
+) {
 	if p.m.IsInactive(types.UID(a.PodUid)) {
 		p.agentPodInfos.Delete(key)
 		return
@@ -1099,7 +1109,9 @@ func (p *agentPodProjection) updateAgent(ctx context.Context, key string, a *sta
 		p.agentPodInfos.Delete(key)
 		return
 	}
-	intercepted := p.s.state.IsInterceptedBy(a, p.clientSessionID)
+	intercepted := slices.ContainsFunc(active, func(ii *state.Intercept) bool {
+		return state.AgentMatchesInterceptInfo(a.AgentInfo, ii)
+	})
 	if previous != nil {
 		if previous.Intercepted != intercepted {
 			ap := proto.CloneOf(previous)

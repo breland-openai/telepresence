@@ -306,6 +306,11 @@ func TestIsInterceptedBy(t *testing.T) {
 		},
 	}})
 
+	active := st.ActiveInterceptsForClient(clientID)
+	require.Len(t, active, 2)
+	require.ElementsMatch(t, []string{"http", "tcp"}, []string{active[0].Id, active[1].Id})
+	require.Empty(t, st.ActiveInterceptsForClient("other-client"))
+
 	require.True(t, st.IsInterceptedBy(agent("10.0.0.1", "demo", "default"), clientID))
 	require.True(t, st.IsInterceptedBy(agent("10.0.0.2", "demo", "default"), clientID))
 	require.True(t, st.IsInterceptedBy(agent("10.0.0.3", "api", "default"), clientID))

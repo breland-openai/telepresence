@@ -904,6 +904,19 @@ func (s *State) IsInterceptedBy(agent *AgentSession, client tunnel.SessionID) (f
 	return found
 }
 
+// ActiveInterceptsForClient returns the client's immutable ACTIVE intercepts
+// for a single projection batch. Later batches must read the current state.
+func (s *State) ActiveInterceptsForClient(client tunnel.SessionID) []*Intercept {
+	var active []*Intercept
+	s.intercepts.Range(func(_ string, ii *Intercept) bool {
+		if ii.ClientSession.SessionId == string(client) && ii.Disposition == rpc.InterceptDispositionType_ACTIVE {
+			active = append(active, ii)
+		}
+		return true
+	})
+	return active
+}
+
 // Sessions: Agents ////////////////////////////////////////////////////////////////////////////////
 
 func (s *State) AddAgent(ctx context.Context, agent *rpc.AgentInfo, principal *auth.Principal, now time.Time) (tunnel.SessionID, error) {
